@@ -313,6 +313,12 @@ public class SnapshotCorruptionTests
             {
                 continue;
             }
+            catch (PlatformNotSupportedException) when (!TextFolder.IsNormalizationAvailable)
+            {
+                // The damage set Compose or RemoveDiacritics, which globalization-invariant mode cannot run: the
+                // documented rejection of such a snapshot on this platform.
+                continue;
+            }
 
             loadedCount++;
             var answers = Answers(snapshot);
