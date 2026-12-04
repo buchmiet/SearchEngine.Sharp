@@ -425,6 +425,14 @@ public sealed class IndexUpdater : IIndexUpdater
             if (segments.Count > _policy.MaxSegments)
                 MergeNewestSynchronously(segments, dead);
 
+            // Before any state changes: a snapshot of these segments must have addressable ordinals.
+            long end = 0;
+            foreach (var segment in CollectionsMarshal.AsSpan(segments))
+            {
+                IndexLimits.CheckOrdinals(end + segment.DocumentCount);
+                end = IndexLimits.NextStart(end, segment.DocumentCount);
+            }
+
             _segments = [.. segments];
             _dead = [.. dead];
             _liveCount += added.Count - kills.Count;
@@ -491,6 +499,7 @@ public sealed class IndexUpdater : IIndexUpdater
         if (count == 0)
             return null;
 
+        maxLive = Math.Min(maxLive, IndexLimits.MaxDocumentsPerSegment); // a merged segment must fit an id table
         Span<int> lives = count <= 256 ? stackalloc int[count] : new int[count];
         for (int i = 0; i < count; i++)
             lives[i] = segments[i].DocumentCount - (dead[i]?.Count ?? 0);

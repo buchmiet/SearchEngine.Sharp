@@ -88,14 +88,15 @@ public sealed class IndexSnapshot
         Dead = dead;
         Tokenization = tokenization;
         Offsets = new int[segments.Length];
-        int next = 0;
+        long next = 0;
         int documents = 0;
         int largest = 0;
         for (int i = 0; i < segments.Length; i++)
         {
-            Offsets[i] = next;
             int length = segments[i].DocumentCount;
-            next += (length + 63) & ~63;
+            IndexLimits.CheckOrdinals(next + length);
+            Offsets[i] = (int)next;
+            next = IndexLimits.NextStart(next, length);
             documents += length - (dead[i]?.Count ?? 0);
             if (length > segments[largest].DocumentCount)
                 largest = i;

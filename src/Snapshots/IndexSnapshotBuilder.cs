@@ -132,6 +132,9 @@ public static class IndexSnapshotBuilder
         return BuildCore(entries, entry => entryOf(entry).SearchText, entry => entryOf(entry).SortText, entry => entryOf(entry).Facets, tokenization, progress);
     }
 
+    // The largest starting size of the token dictionary of a build (IndexLimits has the limits of an index).
+    private const int MaxInitialVocabulary = 1 << 20;
+
     private static IndexSnapshot Snapshot(IndexSegment segment, SearchTokenization tokenization)
         => segment.DocumentCount == 0 ? IndexSnapshot.EmptyFor(tokenization) : new IndexSnapshot([segment], [null], tokenization);
 
@@ -150,7 +153,9 @@ public static class IndexSnapshotBuilder
         var indexSeparators = tokenization.IndexSeparatorValues;
         int entryCount = entries.TryGetNonEnumeratedCount(out int count) ? count : 0;
         var stringPool = new WordStringPool();
-        Dictionary<string, List<int>> invertedIndex = [with(entryCount, StringComparer.Ordinal)];
+        IndexLimits.CheckDocuments(entryCount);
+        // The tokens are far fewer than the documents, so the dictionary starts small and grows instead of reserving an entry per document.
+        Dictionary<string, List<int>> invertedIndex = [with(Math.Min(entryCount, MaxInitialVocabulary), StringComparer.Ordinal)];
         List<int> recordIds = [with(capacity: entryCount)];
         List<string> sortTexts = [with(capacity: entryCount)];
         HashSet<string> uniqueWords = [with(StringComparer.Ordinal)];
@@ -163,8 +168,8 @@ public static class IndexSnapshotBuilder
             ? null
             : entryCount > 0 ? new HashSet<int>(entryCount) : [];
 
-        int totalWordsLength = 0;
-        int totalPostings = 0;
+        long totalWordsLength = 0;
+        long totalPostings = 0;
         int totalSize = entryCount;
         int documentIndex = 0;
         var reporter = new PercentReporter(progress);
@@ -176,6 +181,9 @@ public static class IndexSnapshotBuilder
 
             if (seenIds is not null && !seenIds.Add(key))
                 throw new ArgumentException($"The id {key} occurs more than once. Each id must name one document.", nameof(entries));
+
+            if (documentIndex == IndexLimits.MaxDocumentsPerSegment)
+                IndexLimits.CheckDocuments(documentIndex + 1L);
 
             recordIds.Add(key);
             sortTexts.Add(getSortText(entry));
@@ -263,8 +271,8 @@ public static class IndexSnapshotBuilder
     // entries and a merge of segments (SegmentMerger).
     internal static IndexSegment Pack(
         Dictionary<string, List<int>> invertedIndex,
-        int totalWordsLength,
-        int totalPostings,
+        long totalWordsLength,
+        long totalPostings,
         int[] recordIds,
         string[] sortTexts,
         Dictionary<string, long[]> facetColumns)
@@ -275,8 +283,8 @@ public static class IndexSnapshotBuilder
 
     private static IndexSegment Pack(
         Dictionary<string, List<int>> invertedIndex,
-        int totalWordsLength,
-        int totalPostings,
+        long totalWordsLength,
+        long totalPostings,
         int[] recordIds,
         string[] sortTexts,
         Dictionary<string, long[]> facetColumns,
@@ -289,8 +297,8 @@ public static class IndexSnapshotBuilder
         // Phase 2: sort descending by token length (IndexSegment, Data layout).
         CollectionsMarshal.AsSpan(wordDescriptions).Sort(static (a, b) => b.Length.CompareTo(a.Length));
 
-        var wordsArray = new char[totalWordsLength];
-        var postingDocIds = new int[totalPostings];
+        var wordsArray = new char[IndexLimits.CheckArrayLength(totalWordsLength, "token characters")];
+        var postingDocIds = new int[IndexLimits.CheckArrayLength(totalPostings, "postings")];
         var postingCounts = new int[wordDescriptions.Count];
         var wordLengths = new int[wordDescriptions.Count];
         var wordEnds = new int[wordDescriptions.Count];
@@ -402,13 +410,13 @@ public static class IndexSnapshotBuilder
         int documentOrdinal,
         WordStringPool stringPool,
         Dictionary<string, List<int>> invertedIndex,
-        int totalWordsLength,
-        int totalPostings)
+        long totalWordsLength,
+        long totalPostings)
     {
         public int DocumentOrdinal { get; } = documentOrdinal;
         public WordStringPool StringPool { get; } = stringPool;
         public Dictionary<string, List<int>> InvertedIndex { get; } = invertedIndex;
-        public int TotalWordsLength { get; set; } = totalWordsLength;
-        public int TotalPostings { get; set; } = totalPostings;
+        public long TotalWordsLength { get; set; } = totalWordsLength;
+        public long TotalPostings { get; set; } = totalPostings;
     }
 }

@@ -68,8 +68,8 @@ internal static class SegmentMerger
             distinctCap = Math.Max(distinctCap, segment.WordCount);
 
         Dictionary<string, List<int>> invertedIndex = [with(distinctCap, StringComparer.Ordinal)];
-        int totalWordsLength = 0;
-        int totalPostings = 0;
+        long totalWordsLength = 0;
+        long totalPostings = 0;
         for (int i = 0; i < inputs.Count; i++)
         {
             var segment = inputs[i];
