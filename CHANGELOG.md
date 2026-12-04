@@ -4,6 +4,11 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+Requires .NET 11. No public API was removed: `ISearchEngine` gains a `Find` overload with `maxResults` that has a
+default implementation, so existing implementers keep compiling.
+
 ### Added
 
 - Snapshot files for fast restarts. `IndexSnapshot.WriteTo(Stream)` / `WriteToAsync` save a snapshot as it is (segments,
@@ -26,6 +31,15 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
   [Warming ahead of the first query](docs/performance.md#warming-ahead-of-the-first-query).
 - Micro-benchmarks behind the heuristic constants: `NaturalSortLimitBenchmark`, `PrefixRangeSegmentSizeBenchmark`,
   `PrefixRangeShareBenchmark`, `WarmUpFirstQueryBenchmark`, `WarmUpCostBenchmark`.
+
+- `ISearchEngine.Find(expression, method, enableOperators, sortMode, filter, maxResults)` returns the first
+  `maxResults` ids of the same `Find` without it, in the same order, and stops looking once it has them: a single
+  term and a snapshot-order result read only the first postings or bits, and a natural sort walks the sort permutation
+  to the Nth hit or keeps the best N hits in a heap instead of sorting all of them. `ISearchEngine` gives the method
+  a default implementation that cuts the unlimited list, so existing implementers keep compiling. Combine it with
+  `CountMatches` for "N of M" displays. See [Per query](docs/performance.md#per-query).
+- The library builds with [ZeroAlloc.Analyzers](https://github.com/ZeroAlloc-Net/ZeroAlloc.Analyzers) as a development
+  dependency (nothing flows to consumers). `src/.editorconfig` raises every rule to a warning.
 
 ### Changed
 
@@ -93,17 +107,6 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
 - A query visits every segment. An index that `RebuildFrom` built has one, and answers as before.
 - `IndexUpdater.MergeThreshold` (internal) and the `2 × √n` rule are gone; the "full build" a change used to run
   every few hundred to few thousand changes no longer exists.
-
-### Added
-
-- `ISearchEngine.Find(expression, method, enableOperators, sortMode, filter, maxResults)` returns the first
-  `maxResults` ids of the same `Find` without it, in the same order, and stops looking once it has them: a single
-  term and a snapshot-order result read only the first postings or bits, and a natural sort walks the sort permutation
-  to the Nth hit or keeps the best N hits in a heap instead of sorting all of them. `ISearchEngine` gives the method
-  a default implementation that cuts the unlimited list, so existing implementers keep compiling. Combine it with
-  `CountMatches` for "N of M" displays. See [Per query](docs/performance.md#per-query).
-- The library builds with [ZeroAlloc.Analyzers](https://github.com/ZeroAlloc-Net/ZeroAlloc.Analyzers) as a development
-  dependency (nothing flows to consumers). `src/.editorconfig` raises every rule to a warning.
 
 ### Fixed
 
@@ -431,7 +434,8 @@ shipped in 0.5.6 is listed under Changed.
 - Initial release: in-memory inverted index with exact and substring token search, boolean operators, natural
   sort, immutable snapshots for concurrent reads, and dependency injection registration.
 
-[Unreleased]: https://github.com/buchmiet/SearchEngine.Sharp/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/buchmiet/SearchEngine.Sharp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/buchmiet/SearchEngine.Sharp/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/buchmiet/SearchEngine.Sharp/compare/v0.5.6...v0.6.1
 [0.5.6]: https://github.com/buchmiet/SearchEngine.Sharp/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/buchmiet/SearchEngine.Sharp/compare/v0.5.4...v0.5.5
