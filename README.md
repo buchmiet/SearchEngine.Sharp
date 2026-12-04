@@ -132,8 +132,8 @@ language to one name at a time.
 
 ## How it works
 
-- `IndexSnapshot` is an immutable index: the distinct tokens packed in one array sorted by length, a posting list
-  per token, the sort texts and one column per facet. Any number of threads can query it. A snapshot published by
+- `IndexSnapshot` is an immutable index: the distinct tokens packed in one array sorted by length, a compressed posting
+  list per token, the sort texts and one column per facet. Any number of threads can query it. A snapshot published by
   `IndexUpdater` is a list of such segments, from one large one to the small ones that recent changes added, plus
   for each segment the set of its documents removed or replaced since it was built.
 - `IndexSnapshotProvider` holds the current snapshot. Readers take it with a volatile read and never lock; a new

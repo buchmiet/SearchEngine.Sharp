@@ -23,7 +23,7 @@ internal static class RegexMatcher
                 for (int wordIndex = 0; wordIndex < segment.WordCount; wordIndex++)
                 {
                     if (regex.IsMatch(segment.WordAt(wordIndex)))
-                        result.AddAll(segment.PostingsAt(wordIndex), snapshot.Offsets[s]);
+                        segment.PostingsAt(wordIndex).AddTo(result, snapshot.Offsets[s]);
                 }
             }
         }

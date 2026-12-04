@@ -21,7 +21,7 @@ internal static class NaturalOrder
         {
             Span<Item> span = items.AsSpan(0, ordinals.Length);
             for (int i = 0; i < span.Length; i++)
-                span[i] = new(NaturalSortKeyBuilder.Build(segment.SortTexts[ordinals[i]]), segment.RecordIds[ordinals[i]], ordinals[i]);
+                span[i] = new(NaturalSortKeyBuilder.BuildKey(segment.SortTexts[ordinals[i]]), segment.RecordIds[ordinals[i]], ordinals[i]);
 
             span.Sort(new ItemComparer());
             for (int i = 0; i < span.Length; i++)
@@ -95,7 +95,7 @@ internal static class NaturalOrder
                 int s = snapshot.SegmentIndexOf(ordinal);
                 var segment = snapshot.Segments[s];
                 int local = ordinal - snapshot.Offsets[s];
-                string text = segment.SortTexts[local];
+                var text = segment.SortTexts[local];
                 int id = segment.RecordIds[local];
 
                 int maxLength = NaturalSortKeyBuilder.MaxKeyLength(text.Length);
@@ -201,7 +201,7 @@ internal static class NaturalOrder
                 {
                     int middle = low + ((high - low) >> 1);
                     int local = permutation[middle];
-                    string text = segment.SortTexts[local];
+                    var text = segment.SortTexts[local];
                     int maxLength = NaturalSortKeyBuilder.MaxKeyLength(text.Length);
                     Span<char> buffer = stackBuffer;
                     if (maxLength > buffer.Length)
@@ -239,7 +239,7 @@ internal static class NaturalOrder
         int s = snapshot.SegmentIndexOf(ordinal);
         var segment = snapshot.Segments[s];
         int local = ordinal - snapshot.Offsets[s];
-        return new(NaturalSortKeyBuilder.Build(segment.SortTexts[local]), segment.RecordIds[local], ordinal);
+        return new(NaturalSortKeyBuilder.BuildKey(segment.SortTexts[local]), segment.RecordIds[local], ordinal);
     }
 
     private static int Compare(string key, int id, string otherKey, int otherId)

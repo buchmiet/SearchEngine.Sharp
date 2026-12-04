@@ -13,7 +13,7 @@ namespace SearchEngine.Snapshots;
 //   occurs twice in a document gives one posting. Tokens are canonicalized through WordStringPool, so a token that
 //   occurs in many documents is one string instance.
 // Phase 2: sort the tokens by descending length.
-// Phase 3: pack the tokens and posting lists into the flat arrays.
+// Phase 3: pack the tokens and posting lists into the flat arrays; the lists are compressed (PostingEncoder).
 //
 // The bigram index is not built here (IndexSegment.BigramWordIndices).
 
@@ -118,19 +118,22 @@ public static class IndexSnapshotBuilder
         SearchTokenization tokenization,
         IProgress<float>? progress = null)
     {
-        return Snapshot(BuildFoldedSegment(entries, static entry => entry, tokenization, progress), tokenization);
+        return Snapshot(BuildFoldedSegment(entries, tokenization, progress), tokenization);
     }
 
-    // A segment from entries that hold a folded IndexedEntry (entryOf); its documents are numbered from 0 in the order
-    // of the entries (IndexSegment). No entries give IndexSegment.Empty.
-    internal static IndexSegment BuildFoldedSegment<TEntry>(
-        IEnumerable<KeyValuePair<int, TEntry>> entries,
-        Func<TEntry, IndexedEntry> entryOf,
+    // A segment from folded entries; its documents are numbered from 0 in the order of the entries (IndexSegment). No
+    // entries give IndexSegment.Empty. The accessors are static lambdas, which the compiler caches, so a one-document
+    // change allocates no closures.
+    internal static IndexSegment BuildFoldedSegment(
+        IEnumerable<KeyValuePair<int, IndexedEntry>> entries,
         SearchTokenization tokenization,
         IProgress<float>? progress = null)
     {
-        return BuildCore(entries, entry => entryOf(entry).SearchText, entry => entryOf(entry).SortText, entry => entryOf(entry).Facets, tokenization, progress);
+        return BuildCore(entries, static entry => entry.SearchText, static entry => entry.SortText, static entry => entry.Facets, tokenization, progress);
     }
+
+    // The largest starting size of the token dictionary of a build (IndexLimits has the limits of an index).
+    private const int MaxInitialVocabulary = 1 << 20;
 
     private static IndexSnapshot Snapshot(IndexSegment segment, SearchTokenization tokenization)
         => segment.DocumentCount == 0 ? IndexSnapshot.EmptyFor(tokenization) : new IndexSnapshot([segment], [null], tokenization);
@@ -150,21 +153,22 @@ public static class IndexSnapshotBuilder
         var indexSeparators = tokenization.IndexSeparatorValues;
         int entryCount = entries.TryGetNonEnumeratedCount(out int count) ? count : 0;
         var stringPool = new WordStringPool();
-        Dictionary<string, List<int>> invertedIndex = [with(entryCount, StringComparer.Ordinal)];
+        IndexLimits.CheckDocuments(entryCount);
+        // The tokens are far fewer than the documents, so the dictionary starts small and grows instead of reserving an entry per document.
+        Dictionary<string, List<int>> invertedIndex = [with(Math.Min(entryCount, MaxInitialVocabulary), StringComparer.Ordinal)];
         List<int> recordIds = [with(capacity: entryCount)];
-        List<string> sortTexts = [with(capacity: entryCount)];
+        var sortTexts = new PackedTexts.Builder(entryCount);
         HashSet<string> uniqueWords = [with(StringComparer.Ordinal)];
         HashSet<string> facetKeys = [with(StringComparer.Ordinal)];
         List<PendingFacetValue> pendingFacetValues = [];
         Dictionary<string, long[]> directFacetColumns = [with(StringComparer.Ordinal)];
 
         // A dictionary cannot hold an id twice; any other sequence is checked.
-        HashSet<int>? seenIds = entries is IDictionary<int, TEntry> or IReadOnlyDictionary<int, TEntry>
-            ? null
+        HashSet<int>? seenIds = entries is IDictionary<int, TEntry> or IReadOnlyDictionary<int, TEntry> || entryCount == 1
+            ? null // a single entry cannot repeat an id
             : entryCount > 0 ? new HashSet<int>(entryCount) : [];
 
-        int totalWordsLength = 0;
-        int totalPostings = 0;
+        long totalWordsLength = 0;
         int totalSize = entryCount;
         int documentIndex = 0;
         var reporter = new PercentReporter(progress);
@@ -177,18 +181,20 @@ public static class IndexSnapshotBuilder
             if (seenIds is not null && !seenIds.Add(key))
                 throw new ArgumentException($"The id {key} occurs more than once. Each id must name one document.", nameof(entries));
 
+            if (documentIndex == IndexLimits.MaxDocumentsPerSegment)
+                IndexLimits.CheckDocuments(documentIndex + 1L);
+
             recordIds.Add(key);
             sortTexts.Add(getSortText(entry));
 
             // BuildWordState is a mutable struct passed by ref so the callback
-            // can accumulate running totals (TotalWordsLength, TotalPostings)
+            // can accumulate running totals (TotalWordsLength)
             // without boxing or heap allocation.
             var buildState = new BuildWordState(
                 documentIndex,
                 stringPool,
                 invertedIndex,
-                totalWordsLength,
-                totalPostings);
+                totalWordsLength);
 
             TextNormalizer.ForEachUniqueWord(
                 getSearchText(entry),
@@ -209,11 +215,9 @@ public static class IndexSnapshotBuilder
                         docIds!.Add(state.DocumentOrdinal);
                     }
 
-                    state.TotalPostings++;
                 });
 
             totalWordsLength = buildState.TotalWordsLength;
-            totalPostings = buildState.TotalPostings;
 
             FacetValues? facets = getFacets(entry);
             if (facets is not null && !facets.IsEmpty)
@@ -251,8 +255,8 @@ public static class IndexSnapshotBuilder
 
         reporter.Report(50.0f);
 
-        var segment = Pack(invertedIndex, totalWordsLength, totalPostings, recordIds.ToArray(), [.. sortTexts],
-            BuildFacetColumns(recordIds.Count, facetKeys, pendingFacetValues, directFacetColumns), ref reporter);
+        var segment = Pack(invertedIndex, totalWordsLength, recordIds.ToArray(), sortTexts.Build(),
+            BuildFacetColumns(recordIds.Count, facetKeys, pendingFacetValues, directFacetColumns), PostingEncoding.Auto, ref reporter);
 
         reporter.Complete();
         return segment;
@@ -263,23 +267,23 @@ public static class IndexSnapshotBuilder
     // entries and a merge of segments (SegmentMerger).
     internal static IndexSegment Pack(
         Dictionary<string, List<int>> invertedIndex,
-        int totalWordsLength,
-        int totalPostings,
+        long totalWordsLength,
         int[] recordIds,
-        string[] sortTexts,
-        Dictionary<string, long[]> facetColumns)
+        PackedTexts sortTexts,
+        Dictionary<string, long[]> facetColumns,
+        PostingEncoding encoding = PostingEncoding.Auto)
     {
         var reporter = new PercentReporter(null);
-        return Pack(invertedIndex, totalWordsLength, totalPostings, recordIds, sortTexts, facetColumns, ref reporter);
+        return Pack(invertedIndex, totalWordsLength, recordIds, sortTexts, facetColumns, encoding, ref reporter);
     }
 
     private static IndexSegment Pack(
         Dictionary<string, List<int>> invertedIndex,
-        int totalWordsLength,
-        int totalPostings,
+        long totalWordsLength,
         int[] recordIds,
-        string[] sortTexts,
+        PackedTexts sortTexts,
         Dictionary<string, long[]> facetColumns,
+        PostingEncoding encoding,
         ref PercentReporter reporter)
     {
         List<WordDescription> wordDescriptions = [with(capacity: invertedIndex.Count)];
@@ -289,21 +293,31 @@ public static class IndexSnapshotBuilder
         // Phase 2: sort descending by token length (IndexSegment, Data layout).
         CollectionsMarshal.AsSpan(wordDescriptions).Sort(static (a, b) => b.Length.CompareTo(a.Length));
 
-        var wordsArray = new char[totalWordsLength];
-        var postingDocIds = new int[totalPostings];
+        var wordsArray = new char[IndexLimits.CheckArrayLength(totalWordsLength, "token characters")];
         var postingCounts = new int[wordDescriptions.Count];
         var wordLengths = new int[wordDescriptions.Count];
         var wordEnds = new int[wordDescriptions.Count];
         var postingOffsets = new int[wordDescriptions.Count];
-        Dictionary<string, WordPostings> exactPostings = [with(wordDescriptions.Count, StringComparer.Ordinal)];
 
-        // Phase 3: pack into flat arrays.
+        // Phase 3: pack into flat arrays. The lists are planned first, which sizes the two posting arrays.
         var wordsSpan = wordsArray.AsSpan();
-        var postingsSpan = postingDocIds.AsSpan();
         var wordDescSpan = CollectionsMarshal.AsSpan(wordDescriptions);
+        long planBytes = 0;
+        long planWords = 0;
+        for (int i = 0; i < wordDescSpan.Length; i++)
+        {
+            var plan = PostingEncoder.PlanList(CollectionsMarshal.AsSpan(wordDescSpan[i].DocumentIds), encoding, planBytes, planWords);
+            postingOffsets[i] = plan.Start;
+            planBytes += plan.Bytes;
+            planWords += plan.Words;
+        }
+
+        // The packed blocks end with the padding that PostingList needs; every other byte is written.
+        var postingBytes = GC.AllocateUninitializedArray<byte>(planBytes == 0 ? 0 : (int)planBytes + PostingEncoder.Padding);
+        postingBytes.AsSpan((int)planBytes).Clear();
+        var postingBitmaps = new ulong[(int)planWords];
 
         int wordsOffset = 0;
-        int postingOffset = 0;
 
         for (int i = 0; i < wordDescSpan.Length; i++)
         {
@@ -314,11 +328,7 @@ public static class IndexSnapshotBuilder
             word.AsSpan().CopyTo(wordsSpan[wordsOffset..]);
 
             postingCounts[i] = docIds.Count;
-            postingOffsets[i] = postingOffset;
-            exactPostings[word] = new(postingOffset, docIds.Count);
-
-            CollectionsMarshal.AsSpan(docIds).CopyTo(postingsSpan[postingOffset..]);
-            postingOffset += docIds.Count;
+            PostingEncoder.Write(CollectionsMarshal.AsSpan(docIds), postingOffsets[i], postingBytes, postingBitmaps);
 
             wordsOffset += word.Length;
             wordLengths[i] = word.Length;
@@ -329,9 +339,9 @@ public static class IndexSnapshotBuilder
 
         return new IndexSegment(
             recordIds: recordIds,
-            exactPostings: exactPostings,
             wordsArray: wordsArray,
-            postingDocIds: postingDocIds,
+            postingBytes: postingBytes,
+            postingBitmaps: postingBitmaps,
             postingOffsets: postingOffsets,
             wordEnds: wordEnds,
             wordLengths: wordLengths,
@@ -402,13 +412,11 @@ public static class IndexSnapshotBuilder
         int documentOrdinal,
         WordStringPool stringPool,
         Dictionary<string, List<int>> invertedIndex,
-        int totalWordsLength,
-        int totalPostings)
+        long totalWordsLength)
     {
         public int DocumentOrdinal { get; } = documentOrdinal;
         public WordStringPool StringPool { get; } = stringPool;
         public Dictionary<string, List<int>> InvertedIndex { get; } = invertedIndex;
-        public int TotalWordsLength { get; set; } = totalWordsLength;
-        public int TotalPostings { get; set; } = totalPostings;
+        public long TotalWordsLength { get; set; } = totalWordsLength;
     }
 }

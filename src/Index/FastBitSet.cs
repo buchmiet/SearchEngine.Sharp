@@ -37,7 +37,7 @@ internal sealed class FastBitSet
         _bits = bits;
     }
 
-    private Span<ulong> Words => _bits.AsSpan(0, _wordCount);
+    internal Span<ulong> Words => _bits.AsSpan(0, _wordCount);
 
     public static FastBitSet CreateAllTrue(int length)
     {
@@ -62,6 +62,25 @@ internal sealed class FastBitSet
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(int index) => _bits[index >> 6] |= 1UL << (index & 63);
 
+    // Sets the bits start .. start + count - 1.
+    internal void AddRange(int start, int count)
+    {
+        int end = start + count; // exclusive
+        int firstWord = start >> 6;
+        int lastWord = (end - 1) >> 6;
+        ulong firstMask = ulong.MaxValue << (start & 63);
+        ulong lastMask = ulong.MaxValue >> (63 - ((end - 1) & 63));
+        if (firstWord == lastWord)
+        {
+            _bits[firstWord] |= firstMask & lastMask;
+            return;
+        }
+
+        _bits[firstWord] |= firstMask;
+        _bits.AsSpan(firstWord + 1, lastWord - firstWord - 1).Fill(ulong.MaxValue);
+        _bits[lastWord] |= lastMask;
+    }
+
     public void AddAll(ReadOnlySpan<int> indices)
     {
         foreach (int index in indices)
@@ -74,6 +93,10 @@ internal sealed class FastBitSet
         foreach (int index in indices)
             Add(offset + index);
     }
+
+    // Sets every bit that is set in words, where words[k] covers the ordinals of word wordOffset + k of this set.
+    internal void OrWords(int wordOffset, ReadOnlySpan<ulong> words)
+        => Combine<OrOperation>(Words.Slice(wordOffset, words.Length), words);
 
     // Clears every bit that is set in mask, where mask word k covers the ordinals of word wordOffset + k of this set
     // (IndexSnapshot, Data layout: a segment starts on a word boundary).

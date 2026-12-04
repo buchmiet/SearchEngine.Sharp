@@ -64,6 +64,12 @@ public static class NaturalSortKeyBuilder
     public static string Build(string sortText)
     {
         ArgumentNullException.ThrowIfNull(sortText);
+        return BuildKey(sortText);
+    }
+
+    // Build for a text that is not a string (the packed sort texts of a segment).
+    internal static string BuildKey(ReadOnlySpan<char> sortText)
+    {
         if (sortText.Length == 0)
             return string.Empty;
 

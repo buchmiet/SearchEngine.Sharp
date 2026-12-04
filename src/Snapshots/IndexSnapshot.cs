@@ -88,14 +88,15 @@ public sealed class IndexSnapshot
         Dead = dead;
         Tokenization = tokenization;
         Offsets = new int[segments.Length];
-        int next = 0;
+        long next = 0;
         int documents = 0;
         int largest = 0;
         for (int i = 0; i < segments.Length; i++)
         {
-            Offsets[i] = next;
             int length = segments[i].DocumentCount;
-            next += (length + 63) & ~63;
+            IndexLimits.CheckOrdinals(next + length);
+            Offsets[i] = (int)next;
+            next = IndexLimits.NextStart(next, length);
             documents += length - (dead[i]?.Count ?? 0);
             if (length > segments[largest].DocumentCount)
                 largest = i;
@@ -222,25 +223,26 @@ public sealed class IndexSnapshot
         if (Segments.Length == 1 && Dead[0] is null)
             return Segments[0].WordCount;
 
+        // The set owns one string per distinct token; the lookup by span allocates it only for a token not seen yet.
         HashSet<string> words = [with(StringComparer.Ordinal)];
+        var lookup = words.GetAlternateLookup<ReadOnlySpan<char>>();
         for (int s = 0; s < Segments.Length; s++)
         {
             var segment = Segments[s];
             var dead = Dead[s];
-            foreach (var (word, range) in segment.ExactPostings)
+            for (int i = 0; i < segment.WordCount; i++)
             {
                 if (dead is null)
                 {
-                    words.Add(word);
+                    lookup.Add(segment.WordAt(i));
                     continue;
                 }
 
-                var postings = segment.PostingDocIds.AsSpan(range.Offset, range.Count);
-                foreach (int local in postings)
+                foreach (int local in segment.PostingsAt(i))
                 {
                     if (!dead.Contains(local))
                     {
-                        words.Add(word);
+                        lookup.Add(segment.WordAt(i));
                         break;
                     }
                 }

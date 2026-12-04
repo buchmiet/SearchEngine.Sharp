@@ -42,8 +42,9 @@ internal sealed class DeadSet
         int chunkTotal = (segmentLength + ChunkBits - 1) / ChunkBits;
         var chunks = new ulong[]?[chunkTotal];
         previous?._chunks.CopyTo(chunks, 0);
-        // A chunk that came from previous is shared until the first write to it: copied once, then owned here.
-        var owned = new bool[chunkTotal];
+        // A chunk that came from previous is shared until the first write to it: copied once, then it differs from
+        // previous's chunk and is owned here.
+        var shared = previous?._chunks;
         int count = previous?.Count ?? 0;
         foreach (int local in locals)
         {
@@ -52,12 +53,10 @@ internal sealed class DeadSet
             if (chunk is null)
             {
                 chunks[c] = chunk = new ulong[ChunkWords];
-                owned[c] = true;
             }
-            else if (!owned[c])
+            else if (shared is not null && c < shared.Length && ReferenceEquals(chunk, shared[c]))
             {
                 chunks[c] = chunk = (ulong[])chunk.Clone();
-                owned[c] = true;
             }
 
             ref ulong word = ref chunk[(local % ChunkBits) >> 6];
