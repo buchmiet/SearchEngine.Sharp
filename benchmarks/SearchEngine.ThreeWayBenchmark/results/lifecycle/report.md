@@ -73,14 +73,14 @@ Operations executed (SearchEngine.Sharp: 60,000 operations, Lucene.NET 4.8: 60,0
 
 | Engine | Operation | Count | Mean | p50 | p95 | p99 | p99.9 | Max | Total time |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| SearchEngine.Sharp | add | 12,019 | 22 µs | 8.9 µs | 50 µs | 76 µs | 155 µs | 57.26 ms | 0.26 s |
-| SearchEngine.Sharp | update | 35,938 | 25 µs | 9.7 µs | 52 µs | 80 µs | 151 µs | 82.58 ms | 0.90 s |
-| SearchEngine.Sharp | delete | 12,043 | 16 µs | 14 µs | 30 µs | 50 µs | 82 µs | 445 µs | 0.19 s |
-| **SearchEngine.Sharp** | **all** | 60,000 | 23 µs | 11 µs | 49 µs | 75 µs | 147 µs | 82.58 ms | 46.7 s elapsed |
-| Lucene.NET 4.8 | add | 12,019 | 613 µs | 489 µs | 1.20 ms | 2.26 ms | 7.09 ms | 47.53 ms | 7.37 s |
-| Lucene.NET 4.8 | update | 35,938 | 942 µs | 673 µs | 1.45 ms | 4.78 ms | 92.12 ms | 279 ms | 33.86 s |
-| Lucene.NET 4.8 | delete | 12,043 | 459 µs | 291 µs | 514 µs | 720 µs | 98.69 ms | 121 ms | 5.53 s |
-| **Lucene.NET 4.8** | **all** | 60,000 | 779 µs | 576 µs | 1.32 ms | 3.87 ms | 53.31 ms | 279 ms | 77.5 s elapsed |
+| SearchEngine.Sharp | add | 12,019 | 18 µs | 12 µs | 46 µs | 74 µs | 144 µs | 1.46 ms | 0.21 s |
+| SearchEngine.Sharp | update | 35,938 | 20 µs | 13 µs | 49 µs | 75 µs | 135 µs | 8.89 ms | 0.71 s |
+| SearchEngine.Sharp | delete | 12,043 | 9.9 µs | 7.6 µs | 19 µs | 40 µs | 117 µs | 2.05 ms | 0.12 s |
+| **SearchEngine.Sharp** | **all** | 60,000 | 17 µs | 11 µs | 45 µs | 72 µs | 137 µs | 8.89 ms | 5.3 s elapsed |
+| Lucene.NET 4.8 | add | 12,019 | 481 µs | 391 µs | 832 µs | 1.76 ms | 5.41 ms | 106 ms | 5.78 s |
+| Lucene.NET 4.8 | update | 35,938 | 748 µs | 545 µs | 1.03 ms | 3.38 ms | 83.47 ms | 105 ms | 26.88 s |
+| Lucene.NET 4.8 | delete | 12,043 | 311 µs | 232 µs | 391 µs | 553 µs | 5.54 ms | 97.81 ms | 3.75 s |
+| **Lucene.NET 4.8** | **all** | 60,000 | 607 µs | 471 µs | 950 µs | 2.63 ms | 43.46 ms | 106 ms | 61.5 s elapsed |
 | TantivyDotNet 1.0.0-rc.2 | add | 4,014 | 5.72 ms | 4.74 ms | 6.46 ms | 18.94 ms | 107 ms | 110 ms | 22.94 s |
 | TantivyDotNet 1.0.0-rc.2 | update | 12,043 | 6.11 ms | 4.97 ms | 6.64 ms | 34.92 ms | 108 ms | 115 ms | 73.61 s |
 | TantivyDotNet 1.0.0-rc.2 | delete | 3,943 | 2.18 ms | 1.13 ms | 1.49 ms | 100 ms | 102 ms | 102 ms | 8.59 s |
@@ -92,8 +92,8 @@ Operations executed (SearchEngine.Sharp: 60,000 operations, Lucene.NET 4.8: 60,0
 
 | Engine | Operations | Timed | Operations/s, timed | Elapsed | Operations/s, elapsed | Calls >10 ms / >100 ms / >1 s | Slowest 1% of calls, share of timed |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| SearchEngine.Sharp | 60,000 | 1.35 s | 44,363 | 46.7 s | 1,285 | 5 / 0 / 0 | 28% |
-| Lucene.NET 4.8 | 60,000 | 46.77 s | 1,283 | 77.5 s | 774 | 71 / 37 / 0 | 20% |
+| SearchEngine.Sharp | 60,000 | 1.04 s | 57,651 | 5.3 s | 11,269 | 0 / 0 / 0 | 8% |
+| Lucene.NET 4.8 | 60,000 | 36.41 s | 1,648 | 61.5 s | 975 | 66 / 4 / 0 | 20% |
 | TantivyDotNet 1.0.0-rc.2 | 20,000 | 105.14 s | 190 | 116.8 s | 171 | 347 / 191 / 0 | 19% |
 
 ![latency of every call, coloured by operation](lifecycle-big-latency.png)
@@ -106,8 +106,8 @@ Document counts are physical (dead documents included). *Dead* are documents del
 
 | Engine | Segments start → end → settled | Dead documents at the end | Dead in the largest segment (end) | Peak dead in the largest segment | Largest segment: start → end | Times the largest segment was replaced |
 |---|---:|---:|---:|---:|---:|---:|
-| SearchEngine.Sharp | 1 → 16 → 16 | 43,791 | 43,161 (4.3%) | 4.3% | 1,000,000 → 1,000,000 | 0 |
-| Lucene.NET 4.8 | 1 → 20 → 20 | 43,176 | 43,161 (4.3%) | 4.3% | 1,000,000 → 1,000,000 | 0 |
+| SearchEngine.Sharp | 1 → 15 → 15 | 43,787 | 43,161 (4.3%) | 4.3% | 1,000,000 → 1,000,000 | 0 |
+| Lucene.NET 4.8 | 1 → 19 → 19 | 43,171 | 43,161 (4.3%) | 4.3% | 1,000,000 → 1,000,000 | 0 |
 | TantivyDotNet 1.0.0-rc.2 | 1 → 14 → 7 | 14,427 | 14,425 (1.4%) | 1.4% | 1,000,000 → 1,000,000 | 0 |
 
 ![segments and dead documents over the run](lifecycle-big-layout.png)
@@ -118,8 +118,8 @@ Top of each panel: dead documents in the whole index (line) and in the largest s
 
 | Engine | How measured | Merges | Per 1,000 operations | Documents written by merges | Write amplification (per operation) | Merge time, total | Mean per merge | One merge: p50 / p95 / max | Note |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| SearchEngine.Sharp | exact | 15,978 | 266 | 308,123 | 5.1× | 0.58 s | 36 µs | not exposed | 15978 background, 0 inside the write call |
-| Lucene.NET 4.8 | exact (merge scheduler hook) | 5,325 | 89 | 10,602,473 | 176.7× | 68.33 s | 12.83 ms | 1.18 ms / 77.19 ms / 432 ms | background merge threads |
+| SearchEngine.Sharp | exact | 15,975 | 266 | 308,028 | 5.1× | 0.70 s | 44 µs | not exposed | 15962 background, 13 inside the write call |
+| Lucene.NET 4.8 | exact (merge scheduler hook) | 5,325 | 89 | 10,593,321 | 176.6× | 54.21 s | 10.18 ms | 950 µs / 62.17 ms / 202 ms | background merge threads |
 | TantivyDotNet 1.0.0-rc.2 | inferred | 2,188 | 109 | 0 | – | – | – | not exposed | Tantivy exposes no merge hook: this counts the samples at which the segment count fell, a lower bound |
 
 ![merges over the run](lifecycle-big-merges.png)
@@ -130,8 +130,8 @@ Cumulative merges by operation number (Sharp and Lucene exact, Tantivy only as f
 
 | Engine | RSS before | Peak RSS (growth) | Managed allocations | GC pauses | gen0 / gen2 | Allocations per operation |
 |---|---:|---:|---:|---:|---:|---:|
-| SearchEngine.Sharp | 600 MiB | 610 MiB (+10) | 827 MiB | 369 ms | 6 / 0 | 14.1 KiB |
-| Lucene.NET 4.8 | 541 MiB | 554 MiB (+13) | 118,862 MiB | 10399 ms | 928 / 63 | 2028.6 KiB |
+| SearchEngine.Sharp | 685 MiB | 693 MiB (+8) | 583 MiB | 11 ms | 4 / 0 | 9.9 KiB |
+| Lucene.NET 4.8 | 509 MiB | 516 MiB (+7) | 118,981 MiB | 7906 ms | 935 / 63 | 2030.6 KiB |
 | TantivyDotNet 1.0.0-rc.2 | 481 MiB | 549 MiB (+68) | 221 MiB | 4 ms | 1 / 0 | 11.3 KiB |
 
 ### Verification against the model
