@@ -14,17 +14,28 @@ public class GlobPrefixRangeTests
     private static readonly string[] Alphabet = ["a", "b", "c", "A", "B", "é", "é", "\U0001F600", "́"];
     private static readonly string[] Joiners = ["-", ".", "_", " "];
 
-    private static readonly Dictionary<string, SearchTokenization> Presets = new()
+    // Compose and RemoveDiacritics need Unicode normalization, which globalization-invariant mode does not provide.
+    private static readonly Dictionary<string, SearchTokenization> Presets = BuildPresets();
+
+    private static Dictionary<string, SearchTokenization> BuildPresets()
     {
-        ["Default"] = SearchTokenization.Default,
-        ["FileMask"] = SearchTokenization.FileMask,
-        ["DefaultCaseFold"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.CaseFold),
-        ["DefaultGrapheme"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.GraphemeBoundaries),
-        ["DefaultCaseFoldGrapheme"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.CaseFold | UnicodeMatching.GraphemeBoundaries),
-        ["DefaultComposeCaseFold"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.Compose | UnicodeMatching.CaseFold),
-        ["DefaultRemoveDiacriticsGrapheme"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.RemoveDiacritics | UnicodeMatching.GraphemeBoundaries),
-        ["FileMaskCaseFold"] = SearchTokenization.FileMask.WithUnicodeMatching(UnicodeMatching.CaseFold),
-    };
+        var presets = new Dictionary<string, SearchTokenization>
+        {
+            ["Default"] = SearchTokenization.Default,
+            ["FileMask"] = SearchTokenization.FileMask,
+            ["DefaultCaseFold"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.CaseFold),
+            ["DefaultGrapheme"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.GraphemeBoundaries),
+            ["DefaultCaseFoldGrapheme"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.CaseFold | UnicodeMatching.GraphemeBoundaries),
+            ["FileMaskCaseFold"] = SearchTokenization.FileMask.WithUnicodeMatching(UnicodeMatching.CaseFold),
+        };
+        if (TextFolder.IsNormalizationAvailable)
+        {
+            presets["DefaultComposeCaseFold"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.Compose | UnicodeMatching.CaseFold);
+            presets["DefaultRemoveDiacriticsGrapheme"] = SearchTokenization.Default.WithUnicodeMatching(UnicodeMatching.RemoveDiacritics | UnicodeMatching.GraphemeBoundaries);
+        }
+
+        return presets;
+    }
 
     public static IEnumerable<(string Preset, int Seed)> Cases()
     {
