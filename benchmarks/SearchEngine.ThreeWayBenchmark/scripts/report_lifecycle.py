@@ -70,11 +70,15 @@ for config in configs:
         w(f"| **{n}** | **all** | {r['ops']:,} | {us(l['mean'])} | {us(l['p50'])} | {us(l['p95'])} | {us(l['p99'])} | {us(l['p999'])} | {us(l['max'])} | {r['wallSeconds']:.1f} s elapsed |")
     w("")
     w("### Throughput and slow calls\n")
-    w("| Engine | Operations | Elapsed | Operations/s | Calls >10 ms / >100 ms / >1 s | Slowest 1% of calls, share of all time |")
-    w("|---|---:|---:|---:|---:|---:|")
+    w("*Timed* counts only the measured calls (change + visibility + probe). *Elapsed* also holds the untimed validation after every call "
+      "(model update, probes of the latest and superseded versions, a layout read), which is heavier than the change itself for "
+      "SearchEngine.Sharp, so the elapsed rate understates every engine and Sharp most. Paced runs are limited by their rate.\n")
+    w("| Engine | Operations | Timed | Operations/s, timed | Elapsed | Operations/s, elapsed | Calls >10 ms / >100 ms / >1 s | Slowest 1% of calls, share of timed |")
+    w("|---|---:|---:|---:|---:|---:|---:|---:|")
     for s, n, r in rows:
         l = r["latencyMicroseconds"]
-        w(f"| {n} | {r['ops']:,} | {r['wallSeconds']:.1f} s | {r['callsPerSecond']:,.0f} | {l['over10ms']} / {l['over100ms']} / {l['over1s']} | {l['slowestCallShareOfTotalPercent']:.0f}% |")
+        timed = sum(r["latencySeries"]) / 1e6
+        w(f"| {n} | {r['ops']:,} | {timed:.2f} s | {r['ops'] / timed:,.0f} | {r['wallSeconds']:.1f} s | {r['callsPerSecond']:,.0f} | {l['over10ms']} / {l['over100ms']} / {l['over1s']} | {l['slowestCallShareOfTotalPercent']:.0f}% |")
     w("")
     w(f"![latency of every call, coloured by operation](lifecycle-{config}-latency.png)\n")
     w("Every call, by operation number, on a log scale: green additions, amber updates, red deletions. Vertical lines mark the moments when a different segment became the largest one (the original segment merged or rewritten).\n")
