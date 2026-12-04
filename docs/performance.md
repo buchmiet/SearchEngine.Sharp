@@ -50,6 +50,9 @@ number of returned ids.
 | `jpg`, natural sort | Exact | 10,555 | 4.3 ms | 105,458 | 65 ms |
 | `report`, natural sort | Within | 1,300 | 670 µs | 12,837 | 9.2 ms |
 
+The `rep*` row was measured before a glob with a literal prefix visited only the matching tokens; see
+[Per query](#per-query) for the change. The `img_*` and `dsc?????.jpg` rows of the next table too.
+
 `SearchTokenization.FileMask` (the whole name is one token, so the vocabulary is the set of distinct names: 78,000
 at 10^5 and 659,000 at 10^6). Every query also applies the facet filter "not a directory", as a file search
 dialog would. The 10^6 column is the median of three runs:
@@ -158,7 +161,7 @@ permutation are extra and exist only after their first use (see below).
 
 ### Work deferred to the first query
 
-Two structures are built on first use. Concurrent first callers wait for one build; every later query reuses it.
+Three structures are built on first use. Concurrent first callers wait for one build; every later query reuses it.
 They belong to a segment, so a change keeps those of every segment it does not touch: their cost comes back only
 for a segment that a `RebuildFrom` or a merge creates. A small segment has small ones, built by the first query that
 needs them. A natural sort places the documents of the smaller segments in the permutation of the largest one; that
@@ -167,9 +170,11 @@ placement is built once per published snapshot, by the first natural sort on it.
 | Structure | Built by | Measured at 10^5 | Measured at 10^6 |
 |---|---|---:|---:|
 | Bigram index | the first `Within` query with a term of two or more characters | 18 ms (109,000 tokens) to 90 ms (78,000 whole names) | 0.12 s (1 million tokens) to 0.46 s (659,000 whole names) |
+| Text order of the tokens (4 bytes per token) | the first glob query with a literal prefix (`rep*`, `dsc?????`) on a segment of 256 or more tokens | not measured | 0.10 s warm, 0.3 s in a new process (304,000 tokens) |
 | Natural sort permutation | the first `NaturalSortAscending` query whose result holds more than 80% of the documents | 0.18 s | 2.2 s |
 
-The permutation was measured on `SyntheticPathFeed` paths (6 to 7 tokens per sort text); the bigram index on both
+The text order was measured on a 4-vCPU Xeon VM, as the median of nine builds after one warm-up; a build also takes
+8 bytes per token of temporary memory. The permutation was measured on `SyntheticPathFeed` paths (6 to 7 tokens per sort text); the bigram index on both
 corpora. `Exact`, glob and regex queries never build the bigram index.
 
 ### Per query
@@ -179,8 +184,15 @@ corpora. `Exact`, glob and regex queries never build the bigram index.
   into a bitset with one bit per document, so it pays at least a pass over N/64 words.
 - `Within` looks up candidate tokens by the first two characters of the term and searches each candidate with a
   vectorized `IndexOf`. A one-character term scans the vocabulary.
-- A glob term scans the vocabulary; tokens shorter than the pattern's minimum length are skipped. Patterns of the
-  shapes `abc*`, `*abc`, `*abc*` and `ab*cd` (no `?`) use vectorized string search.
+- A glob term with literal characters before its first `*` or `?` (`rep*`, `dsc?????`, `img_*`) binary-searches the
+  tokens of each segment, sorted by text, and tests only those that start with them. The answer is the same as
+  that of a scan, because a match must start with those characters. A pattern that starts with a wildcard (`*ing`,
+  `*port*`) scans the vocabulary, as does a segment of fewer than 256 tokens and a prefix that a fifth or more of the
+  tokens start with; tokens shorter than the pattern's minimum length are skipped. Patterns of the shapes `abc*`,
+  `*abc`, `*abc*` and `ab*cd` (no `?`) use vectorized string search. On a 4-vCPU Xeon VM at 10^6 names (the
+  `ThreeWayBenchmark`, medians of three interleaved runs, the machine shared with other jobs), `rep*` fell from 1.4 ms
+  to 0.03 ms for the count, from 1.6 ms to 0.2 ms for the ids, and the `dsc?????` count from 1.8 ms to 1.3 ms: most of
+  its time goes into adding 40,043 hits.
 - A regex runs `Regex.IsMatch` on every token of the vocabulary.
 - A facet filter checks only the hits when they are at most 75% of the documents, otherwise it scans the facet
   columns. A filter-only query always scans the columns and is then sorted like any other result.
@@ -188,6 +200,21 @@ corpora. `Exact`, glob and regex queries never build the bigram index.
   up to 80% of the documents builds the sort keys of its hits and sorts them (65 ms for 105,000 hits at 10^6), and
   a larger result builds the permutation and walks it. Once the permutation exists, every result of more than 0.5%
   of the documents walks it, and only smaller results sort their hits.
+
+- `Find` with `maxResults` stops once it has the ids. A single term in `SnapshotOrder` reads only the first
+  postings, and any other query in `SnapshotOrder` copies only the first set bits of its bitset. `NaturalSortAscending`
+  with the permutation built walks it to the Nth hit, which reads about `maxResults * N / hits` documents, unless
+  the hits number `sqrt(maxResults * N / 12)` or fewer. In that case, and whenever the permutation is not built and the
+  result is up to 80% of the documents, it keeps the best `maxResults` hits in a heap instead of sorting all of them, one sort key per hit and no allocation for a hit that
+  does not enter the heap. A limit never builds the permutation by itself; the rule above for results of more than
+  80% of the documents still applies. The query still evaluates into the bitset, so a limit saves nothing on a
+  query whose evaluation dominates (`*port*`).
+
+  Measured at 10^6 names, `maxResults` 10, median of 3 interleaved runs (the ThreeWay benchmark, `Top10`, as built):
+  `jpg` (105,458 hits) 391 to 0.1 µs, `final` (13,505) 25 to 0.4 µs, `jpg OR png` (157,960) 860 to 150 µs,
+  `(jpg OR png) AND NOT img` 1,110 to 171 µs, `prefix` 1,483 to 1,314 µs, `*ing` and `*port*` unchanged. Natural sort,
+  first 10 of `jpg`: 57.5 ms to 16.4 ms with the permutation not built (8.5 MB to 6 KB allocated per call) and 2.0 ms
+  to 0.18 ms with it built (422 KB to 288 B); first 10 of `jpg OR png`: 105 ms to 30 ms and 2.1 ms to 0.25 ms.
 
 When you re-run a query after every publish and sort it naturally, each run pays the sort of its hits until
 some query builds the permutation, and a dense result pays that build once per full build of the index.
