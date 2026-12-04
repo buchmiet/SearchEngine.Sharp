@@ -13,6 +13,7 @@ for (int i = 0; i < args.Length; i++)
     switch (args[i]) { case "--census": census = true; break; case "--no-merge": noMerge = true; break; case "--drop-corpus": dropCorpus = true; break; case "--latency-mode": latencyMode = args[++i]; break; case "--verbose": verbose = true; break; case "--n": n = int.Parse(args[++i]); break; case "--ops": ops = int.Parse(args[++i]); break; case "--mix": mix = args[++i]; break; case "--readers": readers = int.Parse(args[++i]); break; case "--rate": rate = int.Parse(args[++i]); break; case "--fanout": fanout = int.Parse(args[++i]); break; case "--ratio": ratio = double.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break; }
 
 using var gcLog = new GcLog();
+Console.WriteLine($"environment: {string.Join(" ", Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(k => k.StartsWith("DOTNET_gc", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DOTNET_GC")).Select(k => k + "=" + Environment.GetEnvironmentVariable(k)))}");
 Console.WriteLine($"GC settings: server={GCSettings.IsServerGC} latency={GCSettings.LatencyMode} (concurrent: DOTNET_gcConcurrent={Environment.GetEnvironmentVariable("DOTNET_gcConcurrent") ?? "csproj default 0"})");
 // The operations are planned before the index is built, so that --drop-corpus can let the caller's names go: the index
 // then holds the only copy of the sort texts, as it does when an application indexes names it does not keep.
@@ -102,6 +103,12 @@ foreach (var rs in readerSamples)
 }
 sw.Restart();
 for (int i = 0; i < 200; i++) engine.Find("final", WordMatchMethod.Exact);
+{
+    var info = GC.GetGCMemoryInfo();
+    long peak = 0;
+    try { foreach (var line in File.ReadLines("/proc/self/status")) if (line.StartsWith("VmHWM:")) peak = long.Parse(line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]) / 1024; } catch { }
+    Console.WriteLine($"memory: peak RSS {peak} MiB, managed heap now {info.HeapSizeBytes / 1048576} MiB, GC count gen0 {GC.CollectionCount(0)} gen1 {GC.CollectionCount(1)} gen2 {GC.CollectionCount(2)} (whole process, build included)");
+}
 Console.WriteLine($"query 'final' after writes: {sw.Elapsed.TotalMilliseconds * 1000 / 200:F1} µs avg; docs {engine.DocumentCount:N0}");
 
 
@@ -113,6 +120,7 @@ sealed class GcLog : EventListener
     private readonly List<Gc> _list = [];
     private readonly object _lock = new();
     private readonly Dictionary<string, int> _alloc = [];
+    private readonly List<double> _intervals = [];
     private DateTime _suspend; private Gc? _cur;
     private EventSource? _rt;
 
@@ -132,7 +140,7 @@ sealed class GcLog : EventListener
                 case "GCAllocationTick_V4": { string tn = (string)e.Payload![e.PayloadNames!.IndexOf("TypeName")]!; _alloc[tn] = _alloc.GetValueOrDefault(tn) + 1; break; }
                 case "GCStart_V2": _list.Add(_cur = new Gc { Gen = Convert.ToInt32(e.Payload![e.PayloadNames!.IndexOf("Depth")]), Reason = Convert.ToInt32(e.Payload[e.PayloadNames.IndexOf("Reason")]), Type = Convert.ToInt32(e.Payload[e.PayloadNames.IndexOf("Type")]) }); break;
                 case "GCSuspendEEBegin_V1": _suspend = e.TimeStamp; break;
-                case "GCRestartEEEnd_V1": if (_cur is not null) _cur.PauseMs += (e.TimeStamp - _suspend).TotalMilliseconds; break;
+                case "GCRestartEEEnd_V1": { double ms = (e.TimeStamp - _suspend).TotalMilliseconds; _intervals.Add(ms); if (_cur is not null) _cur.PauseMs += ms; break; }
                 case "GCHeapStats_V2":
                 {
                     long promoted = 0;
@@ -148,7 +156,7 @@ sealed class GcLog : EventListener
     // GC_ROOT_STACK, FQ, HANDLES, OLDER (cards: references from older generations into the condemned ones), SIZEDREF, OVERFLOW, DEPENDENT_HANDLES, NEW_FQ, STEAL, BGC
     private static string MarkName(int t) => t switch { 0 => "stack", 1 => "finalizer", 2 => "handles", 3 => "cards", 4 => "sizedref", 5 => "overflow", _ => "type" + t };
 
-    internal void Clear() { Thread.Sleep(300); lock (_lock) { _list.Clear(); _alloc.Clear(); } }
+    internal void Clear() { Thread.Sleep(300); lock (_lock) { _list.Clear(); _alloc.Clear(); _intervals.Clear(); } }
 
     internal void Print(bool verbose)
     {
@@ -156,7 +164,8 @@ sealed class GcLog : EventListener
         lock (_lock)
             foreach (var (name, ticks) in _alloc.OrderByDescending(x => x.Value).Take(14))
                 Console.WriteLine($"  allocation sample: {name,-70} ~{ticks * 0.1:F1} MB");
-        Console.WriteLine($"GC events: {all.Length} collections, pause total {all.Sum(g => g.PauseMs):F1} ms, longest {(all.Length == 0 ? 0 : all.Max(g => g.PauseMs)):F1} ms");
+        double[] cuts; lock (_lock) cuts = [.. _intervals];
+        Console.WriteLine($"GC events: {all.Length} collections, pause total {all.Sum(g => g.PauseMs):F1} ms, longest collection {(all.Length == 0 ? 0 : all.Max(g => g.PauseMs)):F1} ms, longest single suspension of the threads {(cuts.Length == 0 ? 0 : cuts.Max()):F1} ms ({cuts.Length} suspensions)");
         for (int gen = 0; gen <= 2; gen++)
         {
             var g = all.Where(x => x.Gen == gen).ToArray();

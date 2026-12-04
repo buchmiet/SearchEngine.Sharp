@@ -15,6 +15,32 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
   `(jpg OR png) AND NOT img` count in 27, 21 and 42 µs instead of 58, 150 and 174 µs. Listing the 105,458 ids of
   `jpg` takes 0.51 ms instead of 0.41 ms; a build takes the same time (medians 2.04 s and 2.09 s), a merge about
   10% longer. See [Memory](docs/performance.md#memory).
+- A segment keeps no object per document and no object per token: the sort texts are packed into one array, and the
+  lookup of a token by text is a hash table over the array that holds all tokens, instead of a
+  `Dictionary<string, WordPostings>` with a string per token. An index of 10^6 names went from 1.26 million heap
+  objects to about 1,000, and a blocking gen-2 collection with it resident from 49 ms to 0.6 ms (names the caller no
+  longer holds) or from 59 to 37 ms (names it keeps, which are then the whole cost). The index copies the sort texts
+  and no longer keeps the caller's strings alive: with the names dropped the managed heap went from 150 to 107 MiB,
+  with the names kept it grew from 180 to 198 MiB.
+  Over 20,000 changes into 10^6 names with a reader thread (`WriteLatencyBenchmark`, medians of three interleaved runs,
+  names dropped), the longest GC pause fell from 121 to 17 ms and the total GC pause from 4.8 s to 0.23 s; with the
+  names kept, from 224 to 80 ms and from 5.5 to 3.1 s. Without a reader, the paced run of 100,000 changes had its
+  longest pause fall from 77 to 2.8 ms.
+- A merge collects the tokens of its inputs in one table, decodes the compressed lists of each token through the block
+  reader and writes the merged lists in the encoded forms in two passes (plan, then write), instead of building a list
+  per token (merging 10^6 documents in four segments with 2% dead: 0.25 s instead of 0.32 s); scratch arrays up to 256 K elements are rented. A change builds its segment and arrays at their final
+  length and skips the bookkeeping for a single entry. One change allocates 5.5 KiB instead of 8.6 KiB at 10^6 names.
+  Queries are unchanged, with compressed lists as well (`ThreeWayBenchmark`, 10^6 names, ratios 0.9 to 1.03 for the counts and all-ids queries
+  but `infix`, which varies from 4.4 to 6.9 ms between runs of both versions); a full build of 10^6 names takes 1.7 s
+  instead of 2.0 s.
+  With both changes together (`WriteLatencyBenchmark`, one reader, names dropped) the longest pause is 22.7 ms and the
+  total pause 0.23 s, against 99.5 ms and 5.5 s with compressed lists alone; the index is 974 heap objects of 98.9 MiB,
+  and the managed memory of the index at 10^6 names of the profiling corpus is 56.4 MiB, sort texts included, with
+  4.2 MiB of posting lists.
+  All measurements ran on a shared 4-vCPU VM while other jobs ran, so single pauses vary by tens of percent.
+- [Garbage collection](docs/performance.md#garbage-collection) in the performance guide documents what the index keeps
+  on the heap and measures workstation (concurrent and not), server, `SustainedLowLatency`, `GCConserveMemory` and
+  `GCgen0MaxBudget`. The library sets none of them.
 - `IndexUpdater` keeps the index as a list of immutable segments instead of one base, one delta and a list of dead
   base ordinals. A change builds one small segment from the entries it adds or replaces, marks the documents it
   removes or replaces as removed where they are (a bitmap per segment, copied in chunks), and publishes; it never

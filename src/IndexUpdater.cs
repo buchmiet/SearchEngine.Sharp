@@ -316,7 +316,7 @@ public sealed class IndexUpdater : IIndexUpdater
     // RebuildFrom: the new entries become the index only after their segment was built.
     private void ReplaceAll(Dictionary<int, IndexedEntry> next, IProgress<float>? progress = null)
     {
-        var segment = IndexSnapshotBuilder.BuildFoldedSegment(next, static entry => entry, _tokenization, progress);
+        var segment = IndexSnapshotBuilder.BuildFoldedSegment(next, _tokenization, progress);
         if (segment.DocumentCount > 0)
             _ = segment.Ids;
 
@@ -359,52 +359,67 @@ public sealed class IndexUpdater : IIndexUpdater
 
         lock (_gate)
         {
-            // The last change of each id wins; null means removed.
-            Dictionary<int, IndexedEntry?> latest = [with(changes.Length)];
-            List<int> order = [with(changes.Length)];
+            // The last change of each id wins; null means removed. A single change needs no bookkeeping.
             List<(int Segment, int Local)> kills = [];
-            for (int i = 0; i < changes.Length; i++)
+            List<KeyValuePair<int, IndexedEntry>> added = [with(changes.Length)];
+            if (changes.Length == 1)
             {
-                var (id, entry) = changes[i];
-                if (latest.TryGetValue(id, out var current))
-                {
-                    existed[i] = current is not null;
-                }
-                else
-                {
-                    existed[i] = TryFindLive(id, out int segment, out int local);
-                    if (existed[i])
-                        kills.Add((segment, local));
-                    order.Add(id);
-                }
-
-                latest[id] = entry;
-            }
-
-            List<KeyValuePair<int, IndexedEntry>> added = [with(order.Count)];
-            foreach (int id in CollectionsMarshal.AsSpan(order))
-            {
-                if (latest[id] is { } entry)
+                var (id, entry) = changes[0];
+                existed[0] = TryFindLive(id, out int segment, out int local);
+                if (existed[0])
+                    kills.Add((segment, local));
+                if (entry is not null)
                     added.Add(new(id, entry));
+            }
+            else
+            {
+                Dictionary<int, IndexedEntry?> latest = [with(changes.Length)];
+                List<int> order = [with(changes.Length)];
+                for (int i = 0; i < changes.Length; i++)
+                {
+                    var (id, entry) = changes[i];
+                    if (latest.TryGetValue(id, out var current))
+                    {
+                        existed[i] = current is not null;
+                    }
+                    else
+                    {
+                        existed[i] = TryFindLive(id, out int segment, out int local);
+                        if (existed[i])
+                            kills.Add((segment, local));
+                        order.Add(id);
+                    }
+
+                    latest[id] = entry;
+                }
+
+                foreach (int id in CollectionsMarshal.AsSpan(order))
+                {
+                    if (latest[id] is { } entry)
+                        added.Add(new(id, entry));
+                }
             }
 
             if (kills.Count == 0 && added.Count == 0)
                 return existed;
 
-            var fresh = added.Count == 0 ? null : IndexSnapshotBuilder.BuildFoldedSegment(added, static entry => entry, _tokenization);
+            var fresh = added.Count == 0 ? null : IndexSnapshotBuilder.BuildFoldedSegment(added, _tokenization);
             if (fresh is not null)
                 _ = fresh.Ids;
 
-            var segments = new List<IndexSegment>(_segments.Length + 1);
-            var dead = new List<DeadSet?>(_segments.Length + 1);
+            // The new lists are built at their final length, so a change copies each of the two arrays once.
+            Span<int> locals = kills.Count <= 16 ? stackalloc int[kills.Count] : new int[kills.Count];
+            var segments = new IndexSegment[_segments.Length + (fresh is null ? 0 : 1)];
+            var dead = new DeadSet?[segments.Length];
+            int kept = 0;
             for (int s = 0; s < _segments.Length; s++)
             {
                 DeadSet? set = _dead[s];
-                var locals = CollectKills(kills, s);
-                if (locals.Count > 0)
+                int killed = CollectKills(kills, s, locals);
+                if (killed > 0)
                 {
-                    set = DeadSet.With(set, _segments[s].DocumentCount, CollectionsMarshal.AsSpan(locals));
-                    foreach (int local in CollectionsMarshal.AsSpan(locals))
+                    set = DeadSet.With(set, _segments[s].DocumentCount, locals[..killed]);
+                    foreach (int local in locals[..killed])
                         LogKill(_segments[s], _segments[s].RecordIds[local]);
                 }
 
@@ -412,29 +427,37 @@ public sealed class IndexUpdater : IIndexUpdater
                 if (set is not null && set.Count == _segments[s].DocumentCount && !_merging.Contains(_segments[s]))
                     continue;
 
-                segments.Add(_segments[s]);
-                dead.Add(set);
+                segments[kept] = _segments[s];
+                dead[kept++] = set;
             }
 
             if (fresh is not null)
-            {
-                segments.Add(fresh);
-                dead.Add(null);
-            }
+                segments[kept++] = fresh;
 
-            if (segments.Count > _policy.MaxSegments)
-                MergeNewestSynchronously(segments, dead);
+            if (kept > _policy.MaxSegments)
+            {
+                var segmentList = new List<IndexSegment>(segments.AsSpan(0, kept).ToArray());
+                var deadList = new List<DeadSet?>(dead.AsSpan(0, kept).ToArray());
+                MergeNewestSynchronously(segmentList, deadList);
+                segments = [.. segmentList];
+                dead = [.. deadList];
+            }
+            else if (kept < segments.Length)
+            {
+                Array.Resize(ref segments, kept);
+                Array.Resize(ref dead, kept);
+            }
 
             // Before any state changes: a snapshot of these segments must have addressable ordinals.
             long end = 0;
-            foreach (var segment in CollectionsMarshal.AsSpan(segments))
+            foreach (var segment in segments)
             {
                 IndexLimits.CheckOrdinals(end + segment.DocumentCount);
                 end = IndexLimits.NextStart(end, segment.DocumentCount);
             }
 
-            _segments = [.. segments];
-            _dead = [.. dead];
+            _segments = segments;
+            _dead = dead;
             _liveCount += added.Count - kills.Count;
             Publish();
             KickMerges();
@@ -442,16 +465,17 @@ public sealed class IndexUpdater : IIndexUpdater
         }
     }
 
-    private static List<int> CollectKills(List<(int Segment, int Local)> kills, int segment)
+    // Writes the local ordinals that the kills name in this segment to locals and returns how many there are.
+    private static int CollectKills(List<(int Segment, int Local)> kills, int segment, Span<int> locals)
     {
-        List<int> locals = [];
+        int count = 0;
         foreach (var (s, local) in CollectionsMarshal.AsSpan(kills))
         {
             if (s == segment)
-                locals.Add(local);
+                locals[count++] = local;
         }
 
-        return locals;
+        return count;
     }
 
     // Tells the running merges that read this segment that a document of it died after they started.

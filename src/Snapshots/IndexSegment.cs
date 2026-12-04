@@ -30,6 +30,12 @@ namespace SearchEngine.Snapshots;
 // a snapshot, so the same segment object can sit at a different place in the next snapshot after a merge
 // (IndexSnapshot, Data layout, adds the offset).
 //
+// The segment holds a handful of arrays and no object per token or per document: the lookup by text (ExactPostings)
+// is a table over WordsArray and the sort texts are packed into one array (PackedTexts). A full collection marks
+// the heap object by object, so the objects a long-lived index keeps decide how long it pauses every thread; a
+// segment of a million documents is about a thousand objects here, from the arrays of the facets and the chunks of its
+// dead set, where one string per document and one per token would be more than a million.
+//
 // ── Thread safety ──
 // A segment is immutable after construction except for three derived structures built on first use: the bigram index,
 // the tokens in text order and the sort permutation. Each is built at most once per segment: the first caller builds it under a per-structure
@@ -40,7 +46,6 @@ internal sealed class IndexSegment
 {
     internal static readonly IndexSegment Empty = new(
         recordIds: [],
-        exactPostings: [],
         wordsArray: [],
         postingBytes: [],
         postingBitmaps: [],
@@ -48,15 +53,15 @@ internal sealed class IndexSegment
         wordEnds: [],
         wordLengths: [],
         postingCounts: [],
-        sortTexts: [],
+        sortTexts: PackedTexts.Empty,
         facetColumns: []);
 
     // The record id of each document.
     internal readonly int[] RecordIds;
 
-    // Token → (offset, count) as in PostingOffsets and PostingCounts, for lookups by text (PostingsOf): the token arrays are sorted by
-    // length, so they cannot be searched by text.
-    internal readonly Dictionary<string, WordPostings> ExactPostings;
+    // Token → (offset, count) as in PostingOffsets and PostingCounts, for lookups by text (PostingsOf): the token arrays
+    // are sorted by length, so they cannot be searched by text. Built over WordsArray, so it holds no string per token.
+    internal readonly WordLookup ExactPostings;
 
     // The token and posting arrays (Data layout above).
     internal readonly char[] WordsArray;
@@ -68,7 +73,7 @@ internal sealed class IndexSegment
     internal readonly int[] PostingCounts;
 
     // The sort text (IndexedEntry.SortText) of each document.
-    internal readonly string[] SortTexts;
+    internal readonly PackedTexts SortTexts;
 
     // Facet name → the value of each document. A facet that no document of the segment carries has no column.
     internal readonly Dictionary<string, long[]> FacetColumns;
@@ -86,7 +91,7 @@ internal sealed class IndexSegment
         => new(PostingBytes, PostingBitmaps, PostingOffsets[wordIndex], PostingCounts[wordIndex]);
 
     // Ordinals of the documents that contain exactly this token; empty when the token is not indexed.
-    internal PostingList PostingsOf(string word)
+    internal PostingList PostingsOf(ReadOnlySpan<char> word)
         => ExactPostings.TryGetValue(word, out var postings) ? PostingsOf(postings) : default;
 
     internal PostingList PostingsOf(WordPostings postings) => new(PostingBytes, PostingBitmaps, postings.Offset, postings.Count);
@@ -131,7 +136,6 @@ internal sealed class IndexSegment
 
     internal IndexSegment(
         int[] recordIds,
-        Dictionary<string, WordPostings> exactPostings,
         char[] wordsArray,
         byte[] postingBytes,
         ulong[] postingBitmaps,
@@ -139,11 +143,10 @@ internal sealed class IndexSegment
         int[] wordEnds,
         int[] wordLengths,
         int[] postingCounts,
-        string[] sortTexts,
+        PackedTexts sortTexts,
         Dictionary<string, long[]> facetColumns)
     {
         RecordIds = recordIds;
-        ExactPostings = exactPostings;
         WordsArray = wordsArray;
         PostingBytes = postingBytes;
         PostingBitmaps = postingBitmaps;
@@ -153,6 +156,7 @@ internal sealed class IndexSegment
         PostingCounts = postingCounts;
         SortTexts = sortTexts;
         FacetColumns = facetColumns;
+        ExactPostings = new WordLookup(wordsArray, wordEnds, wordLengths, postingOffsets, postingCounts);
     }
 
     // Record id → local ordinal. Built on first use; the updater builds it before it publishes a segment, so a write

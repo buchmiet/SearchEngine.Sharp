@@ -162,20 +162,28 @@ permutation are extra and exist only after their first use (see below).
 ### Where the memory goes
 
 The size of every object that one snapshot reaches, after `RebuildFrom` of 10^6 names of the profiling corpus with
-`Default` and no facets (`Profiling memory --n 1000000`; the 57.7 MiB of name strings are the caller's, which the sort
-texts share, and are not counted):
+`Default` and no facets (`Profiling memory --n 1000000`). "Before" is the commit that has compressed posting lists but
+still a `Dictionary<string, WordPostings>` and a `string[]` of sort texts; the 57.7 MiB of name strings that the
+sort texts of that version shared with the caller are not counted in its column. "After" copies the sort texts into
+the index (they are counted):
 
 | Structure | Before | After | Bytes per entry after |
 |---|---:|---:|---:|
-| Posting lists (3,067,184 postings in 303,806 tokens) | 11.70 MiB | 4.22 MiB | 4.4 |
-| Token dictionary (`ExactPostings`: key strings 14.71, entries 7.43, buckets 1.24) | 23.38 MiB | 23.38 MiB | 24.5 |
+| Posting lists (3,067,184 postings in 303,806 tokens) | 4.22 MiB | 4.22 MiB | 4.4 |
+| Token lookup (`ExactPostings`; before: key strings 14.71, entries 7.43, buckets 1.24; after: one table of 2^20 slots of 8 bytes) | 23.38 MiB | 8.00 MiB | 8.4 |
 | Id table (8.00 MiB) and record ids (3.81 MiB) | 11.81 MiB | 11.81 MiB | 12.4 |
-| Sort text array | 7.63 MiB | 7.63 MiB | 8.0 |
+| Sort texts (before: an array of references, 7.63 MiB; after: 18.67 MiB of characters and 3.81 MiB of offsets) | 7.63 MiB | 22.49 MiB | 23.6 |
 | Token characters | 5.20 MiB | 5.20 MiB | 5.5 |
 | Offsets, counts, lengths and ends of the tokens (4 arrays of 1.16 MiB) | 4.65 MiB | 4.65 MiB | 4.9 |
-| Total | 64.4 MiB | 56.9 MiB | 59.6 |
+| Total | 56.9 MiB | 56.4 MiB | 59.1 |
 
-Posting lists were 18% of the index and are now 7%. A list is stored in one of three forms, chosen for each token when
+The totals are alike because two things cancel: the token dictionary lost 15.4 MiB (no string per token, and a table
+of 8 bytes per slot instead of entries and buckets), and the index now holds the characters of its sort texts, which it
+used to share with the caller. Counting the name strings that the "before" index kept alive (57.7 MiB, with their
+object headers) the index is 58 MiB smaller than before, and it is about 1,000 heap objects instead of 1.26 million
+(see [Garbage collection](#garbage-collection)).
+
+Posting lists were 18% of the index and are now 7.5%. A list is stored in one of three forms, chosen for each token when
 the segment is packed (the layout is described in `PostingList`): a token in one document stores its ordinal in the
 token's offset slot, with no payload; any other list stores the gaps between its ordinals in blocks of 64, each block
 with the bit width of its largest gap; a token that is in at least 3% of the documents stores a bitmap when that is at
@@ -361,6 +369,154 @@ python3 scripts/report_scale.py results/scale > results/scale/report.md
 
 See the benchmark README for the 10, 25 and 50 million runs.
 
+## Garbage collection
+
+A live index is a large, long-lived heap that changes a little at a time. What the collector costs you depends on two
+things: how many objects the index keeps alive, because every full (gen-2) collection marks the heap object by object
+and pauses all threads while it does, and how much each change allocates, because that sets how often the young
+generation is collected.
+
+### What the index keeps on the heap
+
+A segment holds a few dozen arrays and no object per document or per token: the sort texts of its documents are
+packed into one `char[]`, and a token is found by hashing its text and comparing it with a slice of the array that
+holds all tokens, so no string is kept per token. An index of 10^6 names (`SearchTokenization.Default`, 304,000
+distinct tokens) is about 1,000 objects. Before, it was 1.26 million (one string per document and one per token), and
+a blocking gen-2 collection with the index in the heap took 45 to 59 ms.
+
+Measured with `SearchEngine.WriteLatencyBenchmark --census` on the 4-vCPU Xeon VM of
+[Keeping an index current](#keeping-an-index-current) (10^6 names, medians of three runs, one process each):
+
+| | Objects of the index | Managed heap | Blocking gen-2 collection |
+|---|---:|---:|---:|
+| Before, caller keeps its names | 1,261,457 | 180 MiB | 59 ms |
+| After, caller keeps its names | 973 | 198 MiB | 37 ms |
+| Before, caller drops its names | 1,261,457 | 150 MiB | 49 ms |
+| After, caller drops its names | 973 | 107 MiB | 0.6 ms |
+
+The index copies the sort texts (2 bytes per character, 4 bytes per document for the offsets) and no longer keeps the
+strings you passed to it alive. If you keep your own copy of every name, as the first and second rows do, the heap
+grows by the copy (about 48 MB for 10^6 names of 24 characters, less the token strings that are gone) and the
+collection still marks your 10^6 strings: its 37 ms is yours. If you let your strings go after indexing, the heap
+shrinks and the index stops being a cost to the collector at all.
+
+### What a change allocates
+
+Over 20,000 changes into an index of 10^6 names (60% add, 30% replace, 10% remove) one operation allocates 5.5 KiB
+where it allocated 8.6 KiB (`WriteLatencyBenchmark`, all threads, medians of three runs). The two causes were a
+`Dictionary<string, List<int>>` per merge, with a list per token, and a copy of the segment arrays and of a list of
+dead documents per segment on every change; a merge now collects tokens in one table over the slices of its inputs, and
+rents its scratch arrays up to 256 K elements.
+
+### Before and after
+
+`WriteLatencyBenchmark --n 1000000 --ops 20000 --mix mixed --rate 1000`, medians of three runs interleaved with the
+runs of the commit before (`f73d841`), on the shared 4-vCPU VM (other jobs ran on it, so absolute pauses vary
+from run to run by tens of percent). "Names dropped" is `--drop-corpus`: the caller lets go of its strings after the
+build. A reader thread (`--readers 1`) runs queries of up to 158,000 ids in a loop, so it allocates large result
+lists that trigger gen-2 collections.
+
+| Scenario | Version | Longest pause | Total pause | Collections (gen0 / gen2) | Write p99.9 | Write max | Allocated per change |
+|---|---|---:|---:|---:|---:|---:|---:|
+| No reader, names kept | before | 18 ms | 18 ms | 1 / 0 | 0.18 ms | 8.1 ms | 8.6 KiB |
+| | after | none | none | 0 / 0 | 0.24 ms | 10.5 ms | 5.5 KiB |
+| One reader, names kept | before | 224 ms | 5,476 ms | 0 / 52 | 2.4 ms | 146 ms | 242 KiB |
+| | after | 80 ms | 3,097 ms | 0 / 56 | 0.59 ms | 74 ms | 422 KiB |
+| One reader, names dropped | before | 121 ms | 4,833 ms | 0 / 74 | 1.6 ms | 91 ms | 319 KiB |
+| | after | 17 ms | 235 ms | 0 / 58 | 0.42 ms | 13.6 ms | 510 KiB |
+| 100,000 changes at 5,000/s, names dropped | before | 77 ms | 257 ms | 5 / 0 (one gen-1) | 0.29 ms | 77 ms | 9.0 KiB |
+| | after | 2.8 ms | 5.5 ms | 4 / 0 | 0.12 ms | 14 ms | 5.6 KiB |
+
+How to read it:
+
+- The long pauses were collections that had to mark the index object by object. With no object per token and per
+  document the longest pause fell by a factor of 7 with the names dropped (121 to 17 ms), and the gen-0 pause of the
+  paced run from 77 to 2.8 ms.
+- With the names kept the reader runs show the pauses of your own heap. The collector still marks 10^6 caller strings
+  at each gen-2 collection, so the longest pause is 80 ms.
+- "Allocated per change" in the reader rows is dominated by the reader's result lists. The reader finished 37,000 to
+  45,000 queries in the "after" rows and 21,000 to 28,000 in the "before" rows, because the threads wait less. More
+  queries means more large allocations, which is why the number of gen-2 collections does not fall although each one
+  is far cheaper.
+- The write max of 8 to 14 ms in every row is not a collection: the "after" runs without a reader have none. It is
+  the first calls of the run (JIT) and scheduling on the shared machine.
+- Peak resident memory of the measured process was higher after: 765 MB against 558 MB with a reader and the names
+  dropped, and 649 MB against 492 MB without a reader (no collection ran during the changes, so their garbage was
+  still there at the end). The live heap is smaller; the difference is garbage that waits for a collection. The
+  settings in the next table that collect sooner trade it back.
+
+Queries did not change: the `ThreeWayBenchmark` (`--engine sharp --n 1000000 --builds 1`, medians of three
+interleaved runs) gave ratios of 0.9 to 1.03 for every count and for every `all ids` query except `infix`, which
+varies from 4.4 to 6.9 ms between runs of both versions. A full build of 10^6 names took 2.0 s before and 1.7 s after.
+
+### With compressed posting lists
+
+The two changes were developed apart and merged: the compressed posting lists ([Memory](#memory)) and the
+object-free segment above. The merge of segments decodes each input list, drops the dead documents, renumbers and
+encodes the result again, so a merged segment has the same forms as a built one. Measured on the merged code against
+the commit with compressed lists but the old token dictionary and sort texts (`e855192`), 10^6 names, medians of three
+interleaved runs on the shared VM (`--n 1000000 --ops 20000 --mix mixed --rate 1000 --drop-corpus`):
+
+| Scenario | Version | Longest pause | Total pause | Gen-2 collections | Write p99.9 | Write max | Allocated per change |
+|---|---|---:|---:|---:|---:|---:|---:|
+| One reader | before | 99.5 ms | 5,534 ms | 92 | 0.73 ms | 95 ms | 388 KiB |
+| | after | 22.7 ms | 233 ms | 67 | 0.33 ms | 11.2 ms | 527 KiB |
+| No reader | before | 13.7 ms (1 gen-0) | 13.7 ms | 0 | 0.17 ms | 13.9 ms | 8.5 KiB |
+| | after | none | none | 0 | 0.11 ms | 12.1 ms | 5.5 KiB |
+
+The heap of the index is 974 objects (98.9 MiB, `--census`) against 1,261,467 objects (136.0 MiB), and a blocking gen-2
+collection with it resident takes 39 ms against 57 ms with the corpus kept. Merging four segments of 10^6 documents in
+all with 2% dead documents takes 0.25 s against 0.32 s: the merge no longer builds a list per token, and a list of one
+document needs no decode buffer. A full build takes 1.77 s against 1.89 s. Queries are within the noise of the shared
+machine (`ThreeWayBenchmark`, three interleaved runs: `report AND pdf` 27 µs, `jpg OR png` 21 µs, `(jpg OR png) AND NOT img`
+42 µs, in both versions, as built); `infix` varies between 4.0 and 5.7 ms in both.
+
+### GC settings
+
+The library sets none of these. They are the standard .NET settings (`runtimeconfig.json`, `DOTNET_` environment
+variables, or `GCSettings`). The table is the same harness on the version after, `--readers 1 --drop-corpus --rate
+1000` for the reader columns (3 runs), 100,000 changes at 5,000/s for the gen-0 pause (2 runs) and 100,000 changes as
+fast as possible for the throughput (2 runs); the test machine has four shared vCPUs, so treat differences below
+20% as noise.
+
+| Setting | Longest pause with a reader | Total pause | Queries the reader finished | Peak RSS | Longest gen-0 pause | Changes per second, writer alone |
+|---|---:|---:|---:|---:|---:|---:|
+| Workstation, non-concurrent (the benchmarks' setting) | 21 ms | 152 ms | 36,400 | 1,190 MB | 4.0 ms | 60,800 |
+| Workstation, concurrent (`System.GC.Concurrent=true`, the runtime default) | 21 ms, 20 ms single stop | 93 ms | 33,500 | 1,112 MB | 4.1 ms | 49,700 |
+| Concurrent and `GCSettings.LatencyMode = SustainedLowLatency` | 13 ms, 9 ms single stop | 93 ms | 33,900 | 1,110 MB | 9.9 ms | 60,400 |
+| Server (`System.GC.Server=true`, 4 heaps) | 88 ms | 1,390 ms | 30,500 | 584 MB | 7.4 ms | 56,000 |
+| `GCConserveMemory=7` | 19 ms | 787 ms | 34,700 | 574 MB | 2.6 ms | 57,600 |
+| `GCgen0MaxBudget=0x2000000` | 21 ms | 151 ms | 35,100 | 1,188 MB | 3.1 ms | 50,300 |
+
+What the table says for an index of this shape:
+
+- With the index no longer made of millions of objects, the default workstation setting already has short
+  pauses. Do not switch to server GC for the pauses: on a shared four-core machine it was the worst row, with 16
+  gen-0 and 75 gen-2 collections in a 20 s run and the longest pause 4 times longer. Its use is throughput on
+  many cores that you own.
+- Concurrent GC moves the marking of a gen-2 collection to a background thread. The pauses that remain are
+  the short stops at its start and end (the "single stop" figures); the total fell from 152 to 93 ms. In exchange
+  there were twice as many collections, 8% fewer reader queries and 18% fewer changes per second for a writer
+  alone. `SustainedLowLatency` needs it, and shortened the longest stop to 9 ms. If your longest pause matters
+  more than throughput, use these two.
+- `GCConserveMemory` (0 to 9) trades pauses and CPU for memory: peak RSS fell by half and the number of gen-2
+  collections rose from 20 to 143, which made the total pause five times larger. Use it only when the memory limit is
+  what you are fighting.
+- `GCgen0MaxBudget` changed nothing here: the number of gen-0 collections stayed 4 in 100,000 changes. Collecting the
+  young generation sooner is not what shortens a pause of a heap this size.
+- The settings are for the process, not the index: a process that holds other large object graphs will see
+  their marking cost first. Count your own objects before blaming the index (`--census` of the benchmark does it
+  for the index).
+
+To set the first two in a project file:
+
+```xml
+<PropertyGroup>
+  <ServerGarbageCollector>false</ServerGarbageCollector>
+  <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+</PropertyGroup>
+```
+
 ## Index or plain scan
 
 Building an index pays off only when the same names are queried many times. The measurement below searches a
@@ -482,6 +638,10 @@ taskset -c 5 $P scale --n 1000000 --preset FileMask --facets
 $P gen-tree --root /tmp/tree1m --count 1000000 --seed 2026
 taskset -c 5 $P find --variant scan --root /tmp/tree1m --query '*.pdf'
 taskset -c 5 $P find --variant commander-single-pass --root /tmp/tree1m --query '*.pdf' --instrument
+
+# Garbage collection: per-collection pauses, heap census, allocation by type
+dotnet run -c Release --project benchmarks/SearchEngine.WriteLatencyBenchmark -- --n 1000000 --ops 20000 --mix mixed --rate 1000 --readers 1 --drop-corpus --census
+DOTNET_gcServer=1 dotnet run -c Release --project benchmarks/SearchEngine.WriteLatencyBenchmark -- --readers 1 --latency-mode SustainedLowLatency
 
 # Publish policies
 taskset -c 5 dotnet run -c Release --project benchmarks/SearchEngine.Sharp.Benchmarks -- --ingestion-policy --ingestion-count 100000

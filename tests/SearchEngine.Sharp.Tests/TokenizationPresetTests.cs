@@ -177,19 +177,18 @@ public class TokenizationPresetTests
         await Assert.That(engine.Find("system", WordMatchMethod.Exact)).IsEquivalentTo(new[] { 2 }, CollectionOrdering.Matching);
     }
 
-    // White-box (allocation): a whole-name token that is already lowercase is the entry's own string, not a copy.
+    // White-box: the folded whole-name token of a mixed-case name is the lowercase token, and both documents share it.
     [Test]
-    public async Task A_lowercase_whole_name_token_reuses_the_entry_string()
+    public async Task A_whole_name_token_is_stored_lowercase_once()
     {
-        string lower = string.Concat("x", "report-final.pdf"); // runtime instance, not an interned literal
-        string mixed = "Report-Final.PDF";
-
         var snapshot = IndexSnapshotBuilder.Build(
-            new Dictionary<int, string> { [1] = lower, [2] = mixed },
+            new Dictionary<int, string> { [1] = "report-final.pdf", [2] = "Report-Final.PDF" },
             SearchTokenization.FileMask);
 
-        await Assert.That(snapshot.Segments[0].ExactPostings.Keys).Contains(key => ReferenceEquals(key, lower));
-        await Assert.That(snapshot.Segments[0].ExactPostings.Keys).Contains("report-final.pdf"); // lowercased copy of the mixed-case name
-        await Assert.That(snapshot.Segments[0].ExactPostings.Keys).DoesNotContain(key => ReferenceEquals(key, mixed));
+        var segment = snapshot.Segments[0];
+        await Assert.That(segment.WordCount).IsEqualTo(1);
+        await Assert.That(segment.WordAt(0).ToString()).IsEqualTo("report-final.pdf");
+        await Assert.That(segment.ExactPostings["report-final.pdf"].Count).IsEqualTo(2);
+        await Assert.That(segment.ExactPostings.ContainsKey("Report-Final.PDF")).IsFalse();
     }
 }

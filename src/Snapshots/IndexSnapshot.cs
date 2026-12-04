@@ -223,25 +223,26 @@ public sealed class IndexSnapshot
         if (Segments.Length == 1 && Dead[0] is null)
             return Segments[0].WordCount;
 
+        // The set owns one string per distinct token; the lookup by span allocates it only for a token not seen yet.
         HashSet<string> words = [with(StringComparer.Ordinal)];
+        var lookup = words.GetAlternateLookup<ReadOnlySpan<char>>();
         for (int s = 0; s < Segments.Length; s++)
         {
             var segment = Segments[s];
             var dead = Dead[s];
-            foreach (var (word, range) in segment.ExactPostings)
+            for (int i = 0; i < segment.WordCount; i++)
             {
                 if (dead is null)
                 {
-                    words.Add(word);
+                    lookup.Add(segment.WordAt(i));
                     continue;
                 }
 
-                var postings = segment.PostingsOf(range);
-                foreach (int local in postings)
+                foreach (int local in segment.PostingsAt(i))
                 {
                     if (!dead.Contains(local))
                     {
-                        words.Add(word);
+                        lookup.Add(segment.WordAt(i));
                         break;
                     }
                 }

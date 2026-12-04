@@ -40,7 +40,7 @@ public class NaturalSortTieBreakTests
         var sortTexts = snapshot.Segments[0].SortTexts;
         return Enumerable.Range(0, ids.Length)
             .Where(ordinal => isHit(ids[ordinal]))
-            .OrderBy(ordinal => NaturalSortKeyBuilder.Build(sortTexts[ordinal]), StringComparer.Ordinal)
+            .OrderBy(ordinal => NaturalSortKeyBuilder.Build(sortTexts[ordinal].ToString()), StringComparer.Ordinal)
             .ThenBy(ordinal => ids[ordinal])
             .Select(ordinal => ids[ordinal])
             .ToList();

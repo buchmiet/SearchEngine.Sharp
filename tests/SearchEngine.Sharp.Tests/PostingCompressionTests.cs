@@ -282,14 +282,14 @@ public class PostingCompressionTests
         }
 
         var recordIds = new int[documents];
-        var sortTexts = new string[documents];
+        var sortTexts = new PackedTexts.Builder(documents);
         for (int i = 0; i < documents; i++)
         {
             recordIds[i] = i * 3 + 1;
-            sortTexts[i] = i.ToString();
+            sortTexts.Add(i.ToString());
         }
 
-        return IndexSnapshotBuilder.Pack(inverted, wordsLength, recordIds, sortTexts, [], encoding);
+        return IndexSnapshotBuilder.Pack(inverted, wordsLength, recordIds, sortTexts.Build(), [], encoding);
     }
 
     public static IEnumerable<(int Seed, int Documents)> SegmentCases()
