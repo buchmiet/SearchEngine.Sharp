@@ -129,8 +129,8 @@ IndexUpdater updater = IndexUpdater.FromSnapshot(provider, snapshot);   // chang
 
 The file is a point-in-time copy, not a log of later changes. A file that is cut, damaged, foreign or written by another
 format version throws `InvalidDataException`; rebuild the index then. Format, checks and how to replace a file safely:
-[docs/serialization.md](docs/serialization.md). With dependency injection, `AddSearchEngine(snapshot)` and
-`AddSearchEngine(sp => IndexSnapshot.ReadFrom(...))` register an index that starts from a snapshot.
+[docs/serialization.md](docs/serialization.md). With dependency injection, `AddSearchEngineFromSnapshot(snapshot)` and
+`AddSearchEngineFromSnapshot(sp => IndexSnapshot.ReadFrom(...))` register an index that starts from a snapshot.
 
 ### Indexing a long scan
 

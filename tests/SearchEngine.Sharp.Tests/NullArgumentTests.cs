@@ -251,7 +251,7 @@ public class NullArgumentTests
     public async Task A_null_dictionary_from_the_entries_factory_fails_when_the_index_is_resolved()
     {
         var services = new ServiceCollection();
-        services.AddSearchEngine((Func<IServiceProvider, IDictionary<int, string>>)(_ => null!));
+        services.AddSearchEngine(_ => null!);
         using var provider = services.BuildServiceProvider();
 
         await Assert.That(() => provider.GetRequiredService<IIndexSnapshotProvider>()).ThrowsExactly<InvalidOperationException>();

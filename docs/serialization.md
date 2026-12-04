@@ -32,7 +32,7 @@ var engine = new SearchEngineSharp(provider);
 With dependency injection, pass the snapshot or a factory that loads it; the registered `IIndexUpdater` continues it:
 
 ```csharp
-services.AddSearchEngine(sp => IndexSnapshot.ReadFrom(File.OpenRead("index.snap")));
+services.AddSearchEngineFromSnapshot(sp => IndexSnapshot.ReadFrom(File.OpenRead("index.snap")));
 ```
 
 `ReadFrom` throws `InvalidDataException` for a file it does not accept. Catch it and build the index from its source

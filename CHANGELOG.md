@@ -13,8 +13,7 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
   for a cut, damaged, foreign or other-version file (the message of the latter says to rebuild), without allocating what
   a corrupt header declares. It is a point-in-time copy, not a transaction log. `IndexSnapshot.Compact()` merges a
   snapshot into one segment without dead documents, for a smaller file.
-  `IndexUpdater.FromSnapshot(provider, snapshot)` and the `AddSearchEngine` / `AddKeyedSearchEngine` overloads that take
-  an `IndexSnapshot` or a factory continue a loaded snapshot with all its dead documents. Format:
+  `IndexUpdater.FromSnapshot(provider, snapshot)` and `AddSearchEngineFromSnapshot` / `AddKeyedSearchEngineFromSnapshot` (an `IndexSnapshot` or a factory) continue a loaded snapshot with all its dead documents. Format:
   [docs/serialization.md](docs/serialization.md); costs: [Restart from a snapshot](docs/performance.md#restart-from-a-snapshot).
   The profiling harness has a `snapshot` mode.
 

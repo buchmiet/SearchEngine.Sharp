@@ -329,10 +329,10 @@ public class SnapshotSerializationTests
             var services = new ServiceCollection();
             _ = registration switch
             {
-                "snapshot" => services.AddSearchEngine(loaded),
-                "factory" => services.AddSearchEngine(_ => loaded),
-                "keyed" => services.AddKeyedSearchEngine("k", loaded),
-                _ => services.AddKeyedSearchEngine("k", _ => loaded),
+                "snapshot" => services.AddSearchEngineFromSnapshot(loaded),
+                "factory" => services.AddSearchEngineFromSnapshot(_ => loaded),
+                "keyed" => services.AddKeyedSearchEngineFromSnapshot("k", loaded),
+                _ => services.AddKeyedSearchEngineFromSnapshot("k", _ => loaded),
             };
             using var provider = services.BuildServiceProvider();
             bool keyed = registration.StartsWith("keyed", StringComparison.Ordinal);
@@ -358,10 +358,10 @@ public class SnapshotSerializationTests
     [Test]
     public async Task A_factory_that_returns_null_or_a_damaged_file_fails_when_the_index_is_resolved()
     {
-        using var nullFactory = new ServiceCollection().AddSearchEngine((Func<IServiceProvider, IndexSnapshot>)(_ => null!)).BuildServiceProvider();
+        using var nullFactory = new ServiceCollection().AddSearchEngineFromSnapshot(_ => null!).BuildServiceProvider();
         await Assert.That(() => nullFactory.GetRequiredService<ISearchEngine>()).ThrowsExactly<InvalidOperationException>();
 
-        using var damaged = new ServiceCollection().AddSearchEngine(_ => IndexSnapshot.ReadFrom(new MemoryStream([1, 2, 3]))).BuildServiceProvider();
+        using var damaged = new ServiceCollection().AddSearchEngineFromSnapshot(_ => IndexSnapshot.ReadFrom(new MemoryStream([1, 2, 3]))).BuildServiceProvider();
         await Assert.That(() => damaged.GetRequiredService<ISearchEngine>()).ThrowsExactly<InvalidDataException>();
     }
 }

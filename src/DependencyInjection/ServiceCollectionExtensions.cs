@@ -190,7 +190,7 @@ public static class ServiceCollectionExtensions
     /// continues it as <see cref="IndexUpdater.FromSnapshot(IndexSnapshotProvider, IndexSnapshot)"/> does: its changes
     /// add to, replace and remove the documents of the snapshot, and the snapshot is not changed.
     /// </remarks>
-    public static IServiceCollection AddSearchEngine(this IServiceCollection services, IndexSnapshot snapshot)
+    public static IServiceCollection AddSearchEngineFromSnapshot(this IServiceCollection services, IndexSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -211,9 +211,9 @@ public static class ServiceCollectionExtensions
     /// engine, and that thread waits for it. Its exceptions, such as the <see cref="InvalidDataException"/> of a
     /// damaged file, surface from that resolution, and so does <see cref="InvalidOperationException"/> when the factory
     /// returns <see langword="null"/>.</para>
-    /// <para>Otherwise it behaves like <see cref="AddSearchEngine(IServiceCollection, IndexSnapshot)"/>.</para>
+    /// <para>Otherwise it behaves like <see cref="AddSearchEngineFromSnapshot(IServiceCollection, IndexSnapshot)"/>.</para>
     /// </remarks>
-    public static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IndexSnapshot> snapshotFactory)
+    public static IServiceCollection AddSearchEngineFromSnapshot(this IServiceCollection services, Func<IServiceProvider, IndexSnapshot> snapshotFactory)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(snapshotFactory);
@@ -222,7 +222,7 @@ public static class ServiceCollectionExtensions
 
     /// <summary>
     /// Registers an index under a service key that starts from <paramref name="snapshot"/>. Otherwise it behaves like
-    /// <see cref="AddSearchEngine(IServiceCollection, IndexSnapshot)"/>.
+    /// <see cref="AddSearchEngineFromSnapshot(IServiceCollection, IndexSnapshot)"/>.
     /// </summary>
     /// <param name="services">The service collection to add the index to.</param>
     /// <param name="key">The service key of the index's provider, updater and engine.</param>
@@ -230,7 +230,7 @@ public static class ServiceCollectionExtensions
     /// <returns><paramref name="services"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services"/>, <paramref name="key"/> or
     /// <paramref name="snapshot"/> is <see langword="null"/>.</exception>
-    public static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IndexSnapshot snapshot)
+    public static IServiceCollection AddKeyedSearchEngineFromSnapshot(this IServiceCollection services, string key, IndexSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(key);
@@ -241,7 +241,7 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Registers an index under a service key that starts from the snapshot that <paramref name="snapshotFactory"/>
     /// returns. Otherwise it behaves like
-    /// <see cref="AddSearchEngine(IServiceCollection, Func{IServiceProvider, IndexSnapshot})"/>.
+    /// <see cref="AddSearchEngineFromSnapshot(IServiceCollection, Func{IServiceProvider, IndexSnapshot})"/>.
     /// </summary>
     /// <param name="services">The service collection to add the index to.</param>
     /// <param name="key">The service key of the index's provider, updater and engine.</param>
@@ -249,7 +249,7 @@ public static class ServiceCollectionExtensions
     /// <returns><paramref name="services"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services"/>, <paramref name="key"/> or
     /// <paramref name="snapshotFactory"/> is <see langword="null"/>.</exception>
-    public static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory)
+    public static IServiceCollection AddKeyedSearchEngineFromSnapshot(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(key);

@@ -491,16 +491,16 @@ static IServiceCollection AddSearchEngine(this IServiceCollection services, IDic
 static IServiceCollection AddSearchEngine(this IServiceCollection services, IDictionary<int, string> initialEntries, SearchTokenization tokenization);
 static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IDictionary<int, string>> entriesFactory);
 static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IDictionary<int, string>> entriesFactory, SearchTokenization tokenization);
-static IServiceCollection AddSearchEngine(this IServiceCollection services, IndexSnapshot snapshot);
-static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
+static IServiceCollection AddSearchEngineFromSnapshot(this IServiceCollection services, IndexSnapshot snapshot);
+static IServiceCollection AddSearchEngineFromSnapshot(this IServiceCollection services, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
 static IServiceCollection AddSearchEngineTransient(this IServiceCollection services);
 static IServiceCollection AddSearchEngineTransient(this IServiceCollection services, SearchTokenization tokenization);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, SearchTokenization tokenization);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IDictionary<int, string> initialEntries);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IDictionary<int, string> initialEntries, SearchTokenization tokenization);
-static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IndexSnapshot snapshot);
-static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
+static IServiceCollection AddKeyedSearchEngineFromSnapshot(this IServiceCollection services, string key, IndexSnapshot snapshot);
+static IServiceCollection AddKeyedSearchEngineFromSnapshot(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
 ```
 
 - `IndexSnapshotProvider`, `IIndexSnapshotProvider` and `IIndexUpdater` are singletons. `ISearchEngine` is scoped,
