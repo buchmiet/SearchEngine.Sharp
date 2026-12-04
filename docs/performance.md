@@ -219,6 +219,114 @@ corpora. `Exact`, glob and regex queries never build the bigram index.
 When you re-run a query after every publish and sort it naturally, each run pays the sort of its hits until
 some query builds the permutation, and a dense result pays that build once per full build of the index.
 
+## Scaling
+
+An index of tens of millions of documents works, and the limits are stated here. All numbers come from
+`--mode scale` of [benchmarks/SearchEngine.ThreeWayBenchmark](../benchmarks/SearchEngine.ThreeWayBenchmark/README.md): the
+synthetic file-name corpus (seed 2026, 19.6 characters per name, no facets), generated one name at a time, one process per
+size, on a shared 4-vCPU VM with 15 GB (other jobs ran at the same time, so times vary by 10 to 30% between runs and
+peak memory by about 15%). Nothing above 2 million documents was run on that machine; the rows above 2 million are
+estimates.
+
+### Limits
+
+| Limit | Value | What happens above it |
+|---|---:|---|
+| Documents in one segment (`RebuildFrom`, a merged segment) | 536,870,912 (2^29, the id table has at most 2^30 slots) | `InvalidOperationException` "More than 536,870,912 documents per index"; a merge never builds a segment that large |
+| Ordinals of one snapshot, dead documents and the unused ones before each multiple of 64 included | 2,147,483,584 | `InvalidOperationException` before a change is applied; the index stays as it was |
+| Postings of one segment (one per distinct token and document) | 2,147,483,591 (`Array.MaxLength`) | `InvalidOperationException` naming the postings; at 6 tokens per name that is about 358 million names |
+| Characters of all distinct tokens of one segment | 2,147,483,591 | the same |
+
+Memory is the limit that comes first. A posting takes 4 bytes (about 6 per name here), the id table about 10 bytes per
+document (2^k slots of 4 bytes at a load below one half) and the record id 4; the rest of the 134 bytes per document
+that the tables below measure is the token vocabulary and the name strings, which the index keeps as sort texts.
+
+### Measured
+
+One process per row; `builder` is `IndexSnapshotBuilder.Build` over a stream (no copy of the entries), `dict` is
+`RebuildFrom(Dictionary<int, string>)` and `async` is `RebuildFromAsync` over a stream. Heap is the managed heap after a
+full GC, name strings included. Peak RSS is the high-water mark of the process during the build.
+
+| n | Build time (`builder`) | Peak RSS `builder` | Peak RSS `dict` | Peak RSS `async` | Heap after GC | Bytes per document | Distinct tokens |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 0.5 s | 98 MB | 117 MB | 102 MB | 14 MB | 150 | 39,354 |
+| 500,000 | 1.9 s | 213 MB | 269 MB | 304 MB | 67 MB | 141 | 165,016 |
+| 1,000,000 | 3.0 s | 364 MB | 423 MB | 459 MB | 131 MB | 137 | 303,806 |
+| 2,000,000 | 5.6 s | 573 MB | 660 MB | 777 MB | 259 MB | 136 | 567,334 |
+
+The build times include generating the names (0.7 to 1 s per million names). At 1 and 2 million names the process keeps about 2 times the
+managed heap as resident memory after the build, because the runtime does not return freed memory at once.
+`RebuildFromAsync` holds the entries in a dictionary that it grows without a known capacity, which is why it peaks
+highest. The vocabulary grows with the corpus because a share of the names are hashes; a corpus of real names has fewer
+distinct tokens per name than this one.
+
+Queries on the index of 2,000,000 names (`builder`, median of repeated calls, one thread; the `all` column returns every
+id):
+
+| Query | Hits | Count | Top 10 | All ids |
+|---|---:|---:|---:|---:|
+| `zzzqqq` | 0 | 0.2 µs | 0.2 µs | 0.2 µs |
+| `jpg` | 210,048 | 0.1 µs | 0.2 µs | 0.6 ms |
+| `report AND pdf` | 423 | 118 µs | 109 µs | 138 µs |
+| `jpg OR png` | 315,040 | 326 µs | 307 µs | 1.9 ms |
+| `(jpg OR png) AND NOT img` | 315,040 | 398 µs | 384 µs | 1.8 ms |
+| `rep*` | 18,743 | 87 µs | 76 µs | 484 µs |
+| `*ing` | 18,038 | 6.7 ms | 6.8 ms | 7.4 ms |
+| `*port*` | 51,557 | 11.0 ms | 11.3 ms | 12.5 ms |
+| `dsc?????` | 79,941 | 3.6 ms | 2.8 ms | 4.5 ms |
+
+Work deferred to the first query, and single-document changes, at 2,000,000 names (`builder`):
+
+| What | Time | Memory |
+|---|---:|---:|
+| Bigram index (first `Within` query) | 0.2 to 0.3 s | +36 MB |
+| Text order of the tokens (first `rep*`) | 0.3 to 0.5 s | +2 MB |
+| Natural sort permutation (first natural sort of every document) | 2.8 s | +40 MB kept, about 200 MB of garbage while it builds |
+| `AddEntry`, 2,000 calls | p50 32 µs, p99 122 µs, slowest 10 ms | |
+| `RefreshEntry`, 500 calls | p50 22 µs, p99 180 µs, slowest 4.2 ms | |
+| `RemoveEntry`, 500 calls | p50 8.5 µs, p99 34 µs, slowest 0.4 ms | |
+
+The merges that follow 2,000 adds write about 14,000 documents in 0.05 s and leave 8 segments.
+
+### Estimate for 10, 25 and 50 million documents
+
+A straight line through the measurements at 1 and 2 million (the natural sort permutation grows as n log n, the query
+times as n). It is a projection: nothing above 2 million was measured here, and the runtime's behaviour with a heap of
+several gigabytes (collections of the oldest generation, which mark the whole heap, and the fragmentation of the large
+object heap) is the part that a line cannot show. Read the memory as 80 to 130% of the figure and the times as a lower
+bound.
+
+| n | Build time `builder` | Peak RSS `builder` | Peak RSS `dict` | Peak RSS `async` | Heap after GC | Bigram index | Natural sort permutation |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10,000,000 | 0.4 min | 2.2 GB | 2.6 GB | 3.3 GB | 1.3 GB | 1 to 1.6 s, +0.2 GB | 16 s, +0.2 GB kept, +1.0 GB while building |
+| 25,000,000 | 1.1 min | 5.4 GB | 6.1 GB | 8.1 GB | 3.2 GB | 2.5 to 4 s, +0.45 GB | 42 s, +0.5 GB kept, +2.5 GB while building |
+| 50,000,000 | 2.2 min | 10.3 GB | 11.8 GB | 15.7 GB | 6.4 GB | 5 to 8 s, +0.9 GB | 87 s, +1.0 GB kept, +5.1 GB while building |
+
+On a machine with 15 GB, 50 million documents therefore fit when built with `IndexSnapshotBuilder.Build` or
+`RebuildFrom` from a dictionary, with about 4 GB to spare for queries and changes, and do not fit through
+`RebuildFromAsync`. The first natural sort of every document at 50 million builds its keys for all documents at once
+(about 100 bytes per document), which on top of the index leaves little room; sort only the hits (a natural sort
+whose hits are fewer than 80% of the documents needs no permutation) or build the permutation first, before the other
+queries run. A merge that rewrites the largest segment (when 30% of its documents are removed, or after new segments have
+grown to its size) holds the old and the new segment at once, so it needs about twice the heap of that segment.
+
+A query on a snapshot of 50 million documents combines bitsets of 6.25 MB each (one bit per ordinal). They come from
+`ArrayPool<ulong>.Shared`, which handed back the same array on every rent for sets of up to 2 billion bits in a check,
+so a query allocates none of them once the pool holds a set (rented arrays are rounded up to a power of two: 8 MB). Clearing and combining them is the 8 ms of
+`jpg OR png` in the estimate. Every removal or replacement copies one pointer array of 12,000 entries (98 KB) per
+segment that holds the document, which is above the 85,000-byte threshold of the large object heap from about 43
+million documents, so removals at that size allocate large objects.
+
+### Reproducing
+
+```bash
+cd benchmarks/SearchEngine.ThreeWayBenchmark
+SIZES="100000 500000 1000000 2000000" BUILDS="builder dict async" scripts/run-scale.sh results/scale
+python3 scripts/report_scale.py results/scale > results/scale/report.md
+```
+
+See the benchmark README for the 10, 25 and 50 million runs.
+
 ## Index or plain scan
 
 Building an index pays off only when the same names are queried many times. The measurement below searches a

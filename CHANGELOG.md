@@ -41,6 +41,19 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
 - The library builds with [ZeroAlloc.Analyzers](https://github.com/ZeroAlloc-Net/ZeroAlloc.Analyzers) as a development
   dependency (nothing flows to consumers). `src/.editorconfig` raises every rule to a warning.
 
+### Fixed
+
+- An index that grows past a size limit fails with an `InvalidOperationException` that names the limit, instead of
+  wrapping an `int` (a negative array length, or an endless probe in the id table). The limits are 536,870,912
+  documents in one segment, 2,147,483,584 document ordinals in a snapshot (a change that would pass it throws before
+  it is applied) and `Array.MaxLength` postings or token characters in one segment; a merge no longer builds a segment
+  above the document limit. See [Scaling](docs/performance.md#scaling).
+- The id table of a segment (`IdIndex`) hashes with the top bits of the Fibonacci product. Sequential ids clustered
+  with the middle bits: at 10 million sequential ids a lookup probed 5.6 slots on average and up to 31, now 1.5 and 4,
+  and the table could not spread above 134 million ids.
+- A build reserved one dictionary entry per document for the token dictionary, which holds far fewer: 1.4 GB of
+  reserved memory at 50 million documents. It starts at 2^20 entries and grows.
+
 ## [0.6.1] - 2026-11-27
 
 The first release after 0.5.6: version 0.6.0 was never published to NuGet, so this section lists every change

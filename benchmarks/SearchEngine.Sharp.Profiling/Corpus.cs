@@ -101,6 +101,40 @@ public static class Corpus
         return (new Layout(parent, dirName), files);
     }
 
+    /// <summary>
+    /// The names of <see cref="Generate"/> for the same count and seed, one at a time: nothing but the directory
+    /// parents (4 bytes per 14 names) is kept, so 50 million names cost 14 MB instead of gigabytes. It makes
+    /// exactly the random draws of Generate, in the same order, so name i is Generate(count, seed).Files[i].Name.
+    /// </summary>
+    public static IEnumerable<string> StreamNames(int count, int seed)
+    {
+        var rng = new Random(seed);
+        int dirCount = Math.Max(1, count / 14);
+        var parent = new int[dirCount];
+        var depth = new byte[dirCount];
+        for (int d = 1; d < dirCount; d++)
+        {
+            int p = rng.Next(Math.Max(0, d - 200), d);
+            int maxDepth = 3 + rng.Next(7);
+            while (depth[p] >= maxDepth) p = parent[p];
+            parent[d] = p;
+            depth[d] = (byte)(depth[p] + 1);
+            _ = rng.Next(4);
+            _ = rng.Next(DirWords.Length);
+        }
+
+        var seriesCounter = new int[8];
+        for (int i = 0; i < count; i++)
+        {
+            string name = MakeName(rng, seriesCounter, i);
+            if (rng.Next(100) >= 3) _ = Gaussian(rng);
+            _ = rng.NextDouble();
+            _ = rng.Next(86_400);
+            _ = rng.Next(dirCount);
+            yield return name;
+        }
+    }
+
     static string MakeName(Random rng, int[] series, int i)
     {
         int bucket = rng.Next(100);
