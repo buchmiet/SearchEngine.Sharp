@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SearchEngine.Index;
 
 namespace SearchEngine.Snapshots;
 
@@ -17,7 +18,7 @@ internal static class SegmentMerger
 {
     // inputs in snapshot order; dead[i] holds the dead documents of inputs[i] at the time the merge starts, or is null.
     // Returns IndexSegment.Empty when every document is dead.
-    internal static IndexSegment Merge(IReadOnlyList<IndexSegment> inputs, IReadOnlyList<DeadSet?> dead)
+    internal static IndexSegment Merge(IReadOnlyList<IndexSegment> inputs, IReadOnlyList<DeadSet?> dead, PostingEncoding encoding = PostingEncoding.Auto)
     {
         // remap[i][local] = the ordinal in the merged segment, or -1 for a dead document.
         var remaps = new int[inputs.Count][];
@@ -69,29 +70,39 @@ internal static class SegmentMerger
 
         Dictionary<string, List<int>> invertedIndex = [with(distinctCap, StringComparer.Ordinal)];
         long totalWordsLength = 0;
-        long totalPostings = 0;
+        Span<int> block = stackalloc int[PostingEncoder.BlockSize];
         for (int i = 0; i < inputs.Count; i++)
         {
             var segment = inputs[i];
             var remap = remaps[i];
             foreach (var (word, range) in segment.ExactPostings)
             {
-                var postings = segment.PostingDocIds.AsSpan(range.Offset, range.Count);
+                var postings = segment.PostingsOf(range);
                 ref List<int>? list = ref CollectionsMarshal.GetValueRefOrAddDefault(invertedIndex, word, out bool exists);
-                foreach (int local in postings)
+                // Most tokens occur in one document, which needs no reader.
+                var reader = new PostingList.Reader(postings);
+                bool single = postings.TryGetSingle(out int only);
+                int read = 1;
+                if (single)
+                    block[0] = only;
+                else
+                    read = reader.Read(block);
+                for (; read > 0; read = single ? 0 : reader.Read(block))
                 {
-                    int to = remap[local];
-                    if (to < 0)
-                        continue;
-
-                    if (list is null)
+                    for (int j = 0; j < read; j++)
                     {
-                        list = [];
-                        totalWordsLength += word.Length;
-                    }
+                        int to = remap[block[j]];
+                        if (to < 0)
+                            continue;
 
-                    list.Add(to);
-                    totalPostings++;
+                        if (list is null)
+                        {
+                            list = new List<int>(range.Count);
+                            totalWordsLength += word.Length;
+                        }
+
+                        list.Add(to);
+                    }
                 }
 
                 // A token whose documents are all dead leaves no entry.
@@ -100,7 +111,7 @@ internal static class SegmentMerger
             }
         }
 
-        var mergedSegment = IndexSnapshotBuilder.Pack(invertedIndex, totalWordsLength, totalPostings, recordIds, sortTexts, facetColumns);
+        var mergedSegment = IndexSnapshotBuilder.Pack(invertedIndex, totalWordsLength, recordIds, sortTexts, facetColumns, encoding);
         _ = mergedSegment.Ids; // the updater probes it on the next change of an id: build it here, off the write path
         return mergedSegment;
     }

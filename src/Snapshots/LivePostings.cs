@@ -1,8 +1,12 @@
+using System.Runtime.InteropServices;
+using SearchEngine.Index;
+
 namespace SearchEngine.Snapshots;
 
 // The live documents of one token in a snapshot, as snapshot ordinals in ascending order: the postings of each
-// segment that holds the token, shifted by the offset of the segment and without the dead documents. Read without
-// copying; the segments are visited in snapshot order and each list is ascending, so the whole is ascending.
+// segment that holds the token, shifted by the offset of the segment and without the dead documents. Decoded while it
+// is read, without a copy; the segments are visited in snapshot order and each list is ascending, so the whole is
+// ascending.
 internal readonly struct LivePostings
 {
     private readonly IndexSnapshot _snapshot;
@@ -22,17 +26,14 @@ internal readonly struct LivePostings
             var segments = _snapshot.Segments;
             for (int s = 0; s < segments.Length; s++)
             {
-                if (!segments[s].ExactPostings.TryGetValue(_word, out var range))
-                    continue;
-
+                var postings = segments[s].PostingsOf(_word);
                 var dead = _snapshot.Dead[s];
                 if (dead is null)
                 {
-                    count += range.Count;
+                    count += postings.Count;
                     continue;
                 }
 
-                var postings = segments[s].PostingDocIds.AsSpan(range.Offset, range.Count);
                 foreach (int local in postings)
                 {
                     if (!dead.Contains(local))
@@ -53,8 +54,7 @@ internal readonly struct LivePostings
             var segments = _snapshot.Segments;
             for (int s = 0; s < segments.Length; s++)
             {
-                if (segments[s].ExactPostings.TryGetValue(_word, out var range))
-                    count += range.Count;
+                count += segments[s].PostingsOf(_word).Count;
             }
 
             return count;
@@ -68,17 +68,19 @@ internal readonly struct LivePostings
         var segments = _snapshot.Segments;
         for (int s = 0; s < segments.Length && results.Count < limit; s++)
         {
-            if (!segments[s].ExactPostings.TryGetValue(_word, out var range))
+            var postings = segments[s].PostingsOf(_word);
+            if (postings.Count == 0)
                 continue;
 
-            var postings = segments[s].PostingDocIds.AsSpan(range.Offset, range.Count);
             var recordIds = segments[s].RecordIds;
             var dead = _snapshot.Dead[s];
             if (dead is null)
             {
-                postings = postings[..Math.Min(postings.Length, limit - results.Count)];
-                foreach (int local in postings)
-                    results.Add(recordIds[local]);
+                // The count is known, so the list grows once and the ids are written in place.
+                int take = Math.Min(postings.Count, limit - results.Count);
+                int written = results.Count;
+                CollectionsMarshal.SetCount(results, written + take);
+                postings.CopyMapped(recordIds, CollectionsMarshal.AsSpan(results).Slice(written, take));
             }
             else
             {
@@ -94,34 +96,6 @@ internal readonly struct LivePostings
         }
     }
 
-    // The postings as one span when exactly one segment holds the token, it starts at ordinal 0 and has no dead
-    // document: then local and snapshot ordinals agree and the callers keep their tight loops over a span.
-    internal bool TryGetSpan(out ReadOnlySpan<int> ordinals)
-    {
-        ordinals = default;
-        var segments = _snapshot.Segments;
-        int found = -1;
-        for (int s = 0; s < segments.Length; s++)
-        {
-            if (!segments[s].ExactPostings.ContainsKey(_word))
-                continue;
-
-            if (found >= 0)
-                return false;
-            found = s;
-        }
-
-        if (found < 0)
-            return true; // no segment holds the token: empty
-
-        if (found != 0 || _snapshot.Dead[0] is not null)
-            return false;
-
-        var range = segments[0].ExactPostings[_word];
-        ordinals = segments[0].PostingDocIds.AsSpan(range.Offset, range.Count);
-        return true;
-    }
-
     public Enumerator GetEnumerator() => new(_snapshot, _word);
 
     internal struct Enumerator
@@ -129,9 +103,8 @@ internal readonly struct LivePostings
         private readonly IndexSnapshot _snapshot;
         private readonly string _word;
         private int _segment;
-        private int[]? _postings;
-        private int _position;
-        private int _end;
+        private PostingList.Enumerator _postings;
+        private bool _inSegment;
         private int _offset;
         private DeadSet? _dead;
 
@@ -148,9 +121,9 @@ internal readonly struct LivePostings
         {
             while (true)
             {
-                while (_postings is not null && _position < _end)
+                while (_inSegment && _postings.MoveNext())
                 {
-                    int local = _postings[_position++];
+                    int local = _postings.Current;
                     if (_dead is not null && _dead.Contains(local))
                         continue;
 
@@ -159,22 +132,22 @@ internal readonly struct LivePostings
                 }
 
                 // Next segment that holds the token.
-                _postings = null;
+                _inSegment = false;
                 var segments = _snapshot.Segments;
                 while (++_segment < segments.Length)
                 {
-                    if (!segments[_segment].ExactPostings.TryGetValue(_word, out var range))
+                    var list = segments[_segment].PostingsOf(_word);
+                    if (list.Count == 0)
                         continue;
 
-                    _postings = segments[_segment].PostingDocIds;
-                    _position = range.Offset;
-                    _end = range.Offset + range.Count;
+                    _postings = list.GetEnumerator();
+                    _inSegment = true;
                     _offset = _snapshot.Offsets[_segment];
                     _dead = _snapshot.Dead[_segment];
                     break;
                 }
 
-                if (_postings is null)
+                if (!_inSegment)
                     return false;
             }
         }

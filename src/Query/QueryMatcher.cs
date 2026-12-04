@@ -30,7 +30,7 @@ internal static class QueryMatcher
     {
         var result = qc.RentEmptyBitSet();
         for (int s = 0; s < snapshot.Segments.Length; s++)
-            result.AddAll(snapshot.Segments[s].PostingsOf(word), snapshot.Offsets[s]);
+            snapshot.Segments[s].PostingsOf(word).AddTo(result, snapshot.Offsets[s]);
         return result;
     }
 
@@ -65,7 +65,7 @@ internal static class QueryMatcher
                     break;
 
                 if (ContainsWithin(segment.WordAt(wordIndex), word, graphemeBoundaries))
-                    result.AddAll(segment.PostingsAt(wordIndex), offset);
+                    segment.PostingsAt(wordIndex).AddTo(result, offset);
             }
 
             return;
@@ -75,7 +75,7 @@ internal static class QueryMatcher
         for (int wordIndex = 0; wordIndex < wordLengths.Length && wordLengths[wordIndex] >= wordLength; wordIndex++)
         {
             if (ContainsWithin(segment.WordAt(wordIndex), word, graphemeBoundaries))
-                result.AddAll(segment.PostingsAt(wordIndex), offset);
+                segment.PostingsAt(wordIndex).AddTo(result, offset);
         }
     }
 
@@ -136,7 +136,7 @@ internal static class QueryMatcher
                 continue;
 
             if (shape.IsMatch(segment.WordAt(wordIndex)))
-                result.AddAll(segment.PostingsAt(wordIndex), offset);
+                segment.PostingsAt(wordIndex).AddTo(result, offset);
         }
     }
 
@@ -149,7 +149,7 @@ internal static class QueryMatcher
                 continue;
 
             if (shape.IsMatch(segment.WordAt(wordIndex)))
-                result.AddAll(segment.PostingsAt(wordIndex), offset);
+                segment.PostingsAt(wordIndex).AddTo(result, offset);
         }
     }
 
@@ -168,7 +168,7 @@ internal static class QueryMatcher
                 continue;
 
             if (GlobMatcher.IsWholeWordMatch(pattern, words.Slice(wordEnds[wordIndex] - wordLength, wordLength), graphemeBoundaries))
-                result.AddAll(segment.PostingsAt(wordIndex), offset);
+                segment.PostingsAt(wordIndex).AddTo(result, offset);
         }
     }
 

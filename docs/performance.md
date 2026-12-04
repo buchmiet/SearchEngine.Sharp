@@ -104,7 +104,7 @@ Its cost therefore follows the size of the change, not the size of the index; th
 of an id probes the id table of each segment.
 
 Many small segments would slow every query down, so a background thread merges neighbouring segments of similar
-size. A merge concatenates the posting lists of its segments, drops the removed documents and renumbers the rest,
+size. A merge decodes the posting lists of its segments, drops the removed documents, renumbers the rest and packs the lists again (about 10% longer than with plain int lists: 0.30 s against 0.28 s for four segments of 10^6 documents in all),
 without tokenizing any text again. A merge reads only immutable segments and replaces them with its result in one
 publish, so neither queries nor changes wait for it; a document that a change removes while its segment is being
 merged is marked removed in the merged segment when the merge completes. Segments of similar size merge when at
@@ -159,6 +159,32 @@ because the old snapshot stays alive until the new one is published. The "alloca
 before the updater dropped its copy, so they are upper bounds. Each facet adds 8 bytes per entry to the snapshot. The bigram index for `Within` and the natural sort
 permutation are extra and exist only after their first use (see below).
 
+### Where the memory goes
+
+The size of every object that one snapshot reaches, after `RebuildFrom` of 10^6 names of the profiling corpus with
+`Default` and no facets (`Profiling memory --n 1000000`; the 57.7 MiB of name strings are the caller's, which the sort
+texts share, and are not counted):
+
+| Structure | Before | After | Bytes per entry after |
+|---|---:|---:|---:|
+| Posting lists (3,067,184 postings in 303,806 tokens) | 11.70 MiB | 4.22 MiB | 4.4 |
+| Token dictionary (`ExactPostings`: key strings 14.71, entries 7.43, buckets 1.24) | 23.38 MiB | 23.38 MiB | 24.5 |
+| Id table (8.00 MiB) and record ids (3.81 MiB) | 11.81 MiB | 11.81 MiB | 12.4 |
+| Sort text array | 7.63 MiB | 7.63 MiB | 8.0 |
+| Token characters | 5.20 MiB | 5.20 MiB | 5.5 |
+| Offsets, counts, lengths and ends of the tokens (4 arrays of 1.16 MiB) | 4.65 MiB | 4.65 MiB | 4.9 |
+| Total | 64.4 MiB | 56.9 MiB | 59.6 |
+
+Posting lists were 18% of the index and are now 7%. A list is stored in one of three forms, chosen for each token when
+the segment is packed (the layout is described in `PostingList`): a token in one document stores its ordinal in the
+token's offset slot, with no payload; any other list stores the gaps between its ordinals in blocks of 64, each block
+with the bit width of its largest gap; a token that is in at least 3% of the documents stores a bitmap when that is at
+most 4 times the size of the packed blocks, which makes adding it to a result a word-wise OR. At 10^6 names, 271,611
+tokens are inline, 12 tokens are bitmaps (1.43 MiB) and the rest are packed (2.79 MiB): 1.4 bytes per posting instead
+of 4. The managed heap after a build (`ThreeWayBenchmark`, `managed_heap_delta_mb`, three runs each) fell from 70.3 MB to
+62.8 MB. `Profiling scale --n 1000000 --facets` reports 97.7 to 89.9 bytes per entry for `Default` and 135.9 to
+132.8 for `FileMask`, whose tokens are mostly single-document.
+
 ### Work deferred to the first query
 
 Three structures are built on first use. Concurrent first callers wait for one build; every later query reuses it.
@@ -182,6 +208,14 @@ corpora. `Exact`, glob and regex queries never build the bigram index.
 - An exact term that is the whole expression (also with `enableOperators: true`), with `SnapshotOrder`, reads the
   term's posting list directly, and a facet filter is checked only on those postings. Any other query evaluates
   into a bitset with one bit per document, so it pays at least a pass over N/64 words.
+- Posting lists are read in their compressed form and never copied. A bitmap list is ORed into the result word by
+  word, which takes about 4 µs for any of the 12 densest tokens at 10^6 documents (a decoded list of 48,000 postings
+  took 31 µs as ints and 62 µs packed); a packed list is decoded at about 1.2 ns per posting against 0.7 ns for ints,
+  and a block of adjacent documents is set with a word fill. Counts are stored, so `CountMatches` of one term stays O(1).
+  On a 4-vCPU Xeon VM at 10^6 names (`ThreeWayBenchmark`, medians of three interleaved runs, the machine shared with
+  other jobs, as built): `report AND pdf` counts in 27 µs instead of 58 µs, `jpg OR png` in 21 µs instead of 150 µs,
+  `(jpg OR png) AND NOT img` in 42 µs instead of 174 µs; the ids of `jpg` (105,458 hits) take 0.51 ms instead of 0.41 ms,
+  since a bitmap is read bit by bit; `final`, `rep*`, `*ing`, `dsc?????` and the others are within the noise.
 - `Within` looks up candidate tokens by the first two characters of the term and searches each candidate with a
   vectorized `IndexOf`. A one-character term scans the vocabulary.
 - A glob term with literal characters before its first `*` or `?` (`rep*`, `dsc?????`, `img_*`) binary-searches the

@@ -17,16 +17,18 @@ namespace SearchEngine.Snapshots;
 // Tokens are stored in descending order of length, so the Within and glob scans (QueryMatcher) stop at the first token
 // shorter than the query or than the shortest match of the pattern.
 //
-// The posting lists (the documents that contain each token) are packed into PostingDocIds. Arrays indexed by token
-// index i describe the slice of each list:
+// The posting lists (the documents that contain each token) are packed, compressed, into PostingBytes and
+// PostingBitmaps. Arrays indexed by token index i describe the list of each token:
 //
-//   PostingOffsets[i] : start of the postings of token i in PostingDocIds
+//   PostingOffsets[i] : where the list of token i starts, or its only ordinal when the list has one document
 //   PostingCounts[i]  : number of documents that contain token i
 //
-// PostingDocIds holds local ordinals, not record ids, ascending within each token: the documents of a segment are
-// numbered 0 .. DocumentCount - 1, and the per-document arrays (RecordIds, SortTexts, FacetColumns) are indexed by
-// that number. A segment knows nothing about its place in a snapshot, so the same segment object can sit at a
-// different place in the next snapshot after a merge (IndexSnapshot, Data layout, adds the offset).
+// The three forms of a list (single ordinal, packed blocks of gaps in PostingBytes, bitmap words in PostingBitmaps) and how
+// the pair (offset, count) selects one are described at PostingList, which reads them. A list holds local ordinals,
+// not record ids, ascending: the documents of a segment are numbered 0 .. DocumentCount - 1, and the per-document
+// arrays (RecordIds, SortTexts, FacetColumns) are indexed by that number. A segment knows nothing about its place in
+// a snapshot, so the same segment object can sit at a different place in the next snapshot after a merge
+// (IndexSnapshot, Data layout, adds the offset).
 //
 // ── Thread safety ──
 // A segment is immutable after construction except for three derived structures built on first use: the bigram index,
@@ -40,7 +42,8 @@ internal sealed class IndexSegment
         recordIds: [],
         exactPostings: [],
         wordsArray: [],
-        postingDocIds: [],
+        postingBytes: [],
+        postingBitmaps: [],
         postingOffsets: [],
         wordEnds: [],
         wordLengths: [],
@@ -51,13 +54,14 @@ internal sealed class IndexSegment
     // The record id of each document.
     internal readonly int[] RecordIds;
 
-    // Token → (offset, count) in PostingDocIds, for lookups by text (PostingsOf): the token arrays are sorted by
+    // Token → (offset, count) as in PostingOffsets and PostingCounts, for lookups by text (PostingsOf): the token arrays are sorted by
     // length, so they cannot be searched by text.
     internal readonly Dictionary<string, WordPostings> ExactPostings;
 
     // The token and posting arrays (Data layout above).
     internal readonly char[] WordsArray;
-    internal readonly int[] PostingDocIds;
+    internal readonly byte[] PostingBytes;
+    internal readonly ulong[] PostingBitmaps;
     internal readonly int[] PostingOffsets;
     internal readonly int[] WordEnds;
     internal readonly int[] WordLengths;
@@ -78,12 +82,14 @@ internal sealed class IndexSegment
         => WordsArray.AsSpan(WordEnds[wordIndex] - WordLengths[wordIndex], WordLengths[wordIndex]);
 
     // Ordinals of the documents that contain token i.
-    internal ReadOnlySpan<int> PostingsAt(int wordIndex)
-        => PostingDocIds.AsSpan(PostingOffsets[wordIndex], PostingCounts[wordIndex]);
+    internal PostingList PostingsAt(int wordIndex)
+        => new(PostingBytes, PostingBitmaps, PostingOffsets[wordIndex], PostingCounts[wordIndex]);
 
     // Ordinals of the documents that contain exactly this token; empty when the token is not indexed.
-    internal ReadOnlySpan<int> PostingsOf(string word)
-        => ExactPostings.TryGetValue(word, out var postings) ? PostingDocIds.AsSpan(postings.Offset, postings.Count) : default;
+    internal PostingList PostingsOf(string word)
+        => ExactPostings.TryGetValue(word, out var postings) ? PostingsOf(postings) : default;
+
+    internal PostingList PostingsOf(WordPostings postings) => new(PostingBytes, PostingBitmaps, postings.Offset, postings.Count);
 
     // Bigram index: every bigram of the indexed tokens, packed as (c0 << 16 | c1) → the indices of the tokens that
     // contain it, ascending and so length-descending (Data layout above). Only Within queries read it: MatchWithin
@@ -127,7 +133,8 @@ internal sealed class IndexSegment
         int[] recordIds,
         Dictionary<string, WordPostings> exactPostings,
         char[] wordsArray,
-        int[] postingDocIds,
+        byte[] postingBytes,
+        ulong[] postingBitmaps,
         int[] postingOffsets,
         int[] wordEnds,
         int[] wordLengths,
@@ -138,7 +145,8 @@ internal sealed class IndexSegment
         RecordIds = recordIds;
         ExactPostings = exactPostings;
         WordsArray = wordsArray;
-        PostingDocIds = postingDocIds;
+        PostingBytes = postingBytes;
+        PostingBitmaps = postingBitmaps;
         PostingOffsets = postingOffsets;
         WordEnds = wordEnds;
         WordLengths = wordLengths;

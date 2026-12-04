@@ -236,7 +236,7 @@ public sealed class IndexSnapshot
                     continue;
                 }
 
-                var postings = segment.PostingDocIds.AsSpan(range.Offset, range.Count);
+                var postings = segment.PostingsOf(range);
                 foreach (int local in postings)
                 {
                     if (!dead.Contains(local))

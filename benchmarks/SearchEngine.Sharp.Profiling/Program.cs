@@ -30,6 +30,9 @@ switch (mode)
     case "persistent":
         Persistent.Run(a);
         break;
+    case "memory":
+        MemoryBreakdown.Run(a);
+        break;
     case "unicode":
         UnicodeProbe.Run(a);
         break;
@@ -40,7 +43,7 @@ switch (mode)
         Concurrency.Run(a);
         break;
     default:
-        Console.WriteLine("modes: gen-tree | find | decompose | querypaths | scale | persistent | unicode | study | concurrency");
+        Console.WriteLine("modes: gen-tree | find | decompose | querypaths | scale | memory | persistent | unicode | study | concurrency");
         Console.WriteLine("unicode --dir DIR creates DIR/" + UnicodeProbe.ProbeDirectoryName + ", refuses to run if it exists and is not empty, and deletes it afterwards.");
         Console.WriteLine("See benchmarks/SearchEngine.Sharp.Profiling/README.md for the options of every mode.");
         break;

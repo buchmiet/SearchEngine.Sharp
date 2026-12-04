@@ -6,6 +6,15 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
 
 ### Changed
 
+- Posting lists are compressed. Each token picks a form by its number of documents and their density: one document
+  is stored inline, with no payload; other lists store gaps in blocks of 64 with the bit width of the largest gap in
+  the block; a token in at least 3% of the documents stores a bitmap when it is at most 4 times the packed size, and
+  a query then adds it with a word-wise OR. Results, counts (still O(1)) and order are unchanged. On a 4-vCPU Xeon VM
+  shared with other jobs, 10^6 names: posting lists take 4.2 MiB instead of 11.7 MiB (1.4 bytes per posting instead
+  of 4), the managed heap after a build 62.8 MB instead of 70.3 MB, and `report AND pdf`, `jpg OR png` and
+  `(jpg OR png) AND NOT img` count in 27, 21 and 42 µs instead of 58, 150 and 174 µs. Listing the 105,458 ids of
+  `jpg` takes 0.51 ms instead of 0.41 ms; a build takes the same time (medians 2.04 s and 2.09 s), a merge about
+  10% longer. See [Memory](docs/performance.md#memory).
 - `IndexUpdater` keeps the index as a list of immutable segments instead of one base, one delta and a list of dead
   base ordinals. A change builds one small segment from the entries it adds or replaces, marks the documents it
   removes or replaces as removed where they are (a bitmap per segment, copied in chunks), and publishes; it never
