@@ -100,3 +100,53 @@ Validation: the expected index is kept in a model and compared by ids with every
 only the latest matching, tokens of deleted documents, `jpg`, `final`, `report AND pdf`, `rep*`); the report shows the mismatches, all of which must be zero. The method, the
 schema change (Lucene.NET indexes the id as a `StringField`, Tantivy's `id` field is now indexed, which also applies to the base build of the other scenarios) and the
 caveats are in [scripts/lifecycle-notes.md](scripts/lifecycle-notes.md), which the report includes.
+
+## Scale: 10, 25 and 50 million documents
+
+`--mode scale` is SearchEngine.Sharp alone (no Lucene.NET, no Tantivy) at one size per process. It builds an index of n generated
+names and reports, as JSON and as progress on stderr: build time, peak resident memory and peak managed heap of the build, managed
+heap after a full GC and bytes per document, the queries of the three-way set (count, top 10 with `Find(..., maxResults: 10)`, all ids),
+the time and memory of the structures built on first use (bigram index for `Within`, text order for `rep*`, natural sort permutation
+and a natural sort of the hits), and the latency of 2,000 `AddEntry`, 500 `RefreshEntry` and 500 `RemoveEntry` calls against the big
+index with the merges that follow.
+
+```bash
+scripts/run-scale.sh results/scale                    # 100k, 500k, 1M and 2M with the builder path; about 2 minutes
+SIZES="1000000 2000000" BUILDS="builder dict async" scripts/run-scale.sh results/scale   # every build path
+python3 scripts/report_scale.py results/scale > results/scale/report.md                  # tables and the extrapolation
+# one run by hand
+dotnet bin/Release/net11.0/SearchEngine.ThreeWayBenchmark.dll --mode scale --n 10000000 --build builder --out sharp-10m.json
+```
+
+The names come from `Corpus.StreamNames`, which gives the names of `Corpus.Generate` (same seed, same count; the run checks the
+first 50,000 against it) one at a time, so the generator needs a few megabytes at any n. Build paths (`--build`):
+
+- `builder`: `IndexSnapshotBuilder.Build` over a stream, then the updater is seeded with the snapshot. No copy of the entries, the lowest peak.
+- `dict`: names in a `Dictionary<int, string>`, then `IndexUpdater.RebuildFrom`. The dictionary is filled before the timed build.
+- `async`: `IndexUpdater.RebuildFromAsync` over a stream. It buffers every entry in a dictionary it grows without a capacity: the highest peak.
+
+Failure is reported, not silent. `--rss-limit-mb N` ends a run whose resident memory passes N with a message, the figures so far and exit
+code 4, before the kernel's OOM killer ends it without one; an `OutOfMemoryException` gives exit code 3 (set `DOTNET_GCHeapHardLimit`, or
+`HARD_LIMIT_GB` in the script, so the runtime throws it instead of the kernel killing the process: exit 137). Both write the JSON with
+`"status": "failed"`, the phase and the peak. `report_scale.py` lists failed runs.
+
+Commands for the large runs, with the memory and time to expect on a quiet 4-vCPU machine with 15 GB (estimates extrapolated from
+measurements up to 2 million, see [Scaling](../../docs/performance.md#scaling); run them in this order and compare each with the estimate before the next):
+
+```bash
+RSS_LIMIT_MB=14000 SIZES="10000000" BUILDS="builder dict async" scripts/run-scale.sh results/scale-large
+RSS_LIMIT_MB=14000 SIZES="25000000" BUILDS="builder dict" scripts/run-scale.sh results/scale-large
+RSS_LIMIT_MB=14500 HARD_LIMIT_GB=14 SIZES="50000000" BUILDS="builder" scripts/run-scale.sh results/scale-large
+python3 scripts/report_scale.py results/scale-large > results/scale-large/report.md
+```
+
+| n | Path | Peak RSS of the build | Peak RSS of the whole run | Build time | Whole run |
+|---:|---|---:|---:|---:|---:|
+| 10,000,000 | `builder` / `dict` / `async` | 2.2 / 2.6 / 3.3 GB | 3 to 4 GB | 0.4 to 1 min | about 3 min each |
+| 25,000,000 | `builder` / `dict` | 5.4 / 6.1 GB | 7 to 9 GB | 1 to 2 min | 6 to 8 min |
+| 50,000,000 | `builder` | 10.3 GB (80 to 130% of it) | 12 to 15 GB, the first natural sort of every document is the largest step | 2 to 6 min | 12 to 20 min |
+
+`async` at 50 million is estimated at 15.7 GB, so it is not in the commands. The whole run is longer than the build because of the
+forced full collections that measure the heap (each marks the whole heap), 13 s of query timing at 2 million that grows with the hit
+counts, and the natural sort permutation (about 90 s at 50 million). Add `--queries 0` to skip the query timing, and `--adds 0
+--refreshes 0 --removes 0` to skip the changes.

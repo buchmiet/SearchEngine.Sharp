@@ -73,5 +73,19 @@ public static class Proc
             if (l.StartsWith("VmRSS:")) return long.Parse(l.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]) * 1024;
         return 0;
     }
+    /// <summary>The high-water mark of the resident set (VmHWM), which a later GC cannot lower.</summary>
+    public static long PeakRssBytes()
+    {
+        foreach (var l in File.ReadLines("/proc/self/status"))
+            if (l.StartsWith("VmHWM:")) return long.Parse(l.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]) * 1024;
+        return 0;
+    }
+    /// <summary>Resets the high-water mark to the current resident set (Linux, <c>clear_refs</c> 5), so the next
+    /// <see cref="PeakRssBytes"/> is the peak of what runs from now on. False when the kernel does not allow it.</summary>
+    public static bool ResetPeak()
+    {
+        try { File.WriteAllText("/proc/self/clear_refs", "5"); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
     public static long DirBytes(string dir) => Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
 }
