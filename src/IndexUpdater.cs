@@ -97,10 +97,33 @@ public sealed class IndexUpdater : IIndexUpdater
         _tokenization = tokenization;
         _policy = MergePolicy.Default;
         _segments = [.. seedSnapshot.Segments];
-        _dead = new DeadSet?[_segments.Length];
+        _dead = [.. seedSnapshot.Dead];
         foreach (var segment in _segments)
             _ = segment.Ids;
         _liveCount = seedSnapshot.DocumentCount;
+    }
+
+    /// <summary>Creates an updater that continues the index of <paramref name="snapshot"/>, for example one loaded
+    /// by <see cref="IndexSnapshot.ReadFrom(Stream)"/>, and publishes the snapshot to
+    /// <paramref name="provider"/>.</summary>
+    /// <param name="provider">The provider that receives <paramref name="snapshot"/> and every snapshot the updater
+    /// builds after it. Use one updater per provider.</param>
+    /// <param name="snapshot">The documents the index starts with. Its tokenization becomes the preset of every
+    /// later snapshot. The snapshot is shared, not copied, and never changes.</param>
+    /// <returns>The new updater.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="provider"/> or <paramref name="snapshot"/> is
+    /// <see langword="null"/>.</exception>
+    /// <remarks>The updater builds the id table of every segment that does not have one yet, which is a pass over
+    /// the ids of the snapshot; a snapshot from <see cref="IndexSnapshot.ReadFrom(Stream)"/> has them already. Its
+    /// dead documents and segments are kept, and background merges combine them as they do for an index built by
+    /// changes.</remarks>
+    public static IndexUpdater FromSnapshot(IndexSnapshotProvider provider, IndexSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var updater = new IndexUpdater(provider, snapshot.Tokenization, snapshot);
+        provider.Publish(snapshot);
+        return updater;
     }
 
     /// <inheritdoc />

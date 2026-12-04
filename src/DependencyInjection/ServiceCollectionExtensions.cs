@@ -177,6 +177,87 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
+    /// Registers an index that starts from <paramref name="snapshot"/>, for example one loaded with
+    /// <see cref="IndexSnapshot.ReadFrom(Stream)"/>, and uses its tokenization for every snapshot of the index.
+    /// </summary>
+    /// <param name="services">The service collection to add the index to.</param>
+    /// <param name="snapshot">The content of the first snapshot.</param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="snapshot"/> is
+    /// <see langword="null"/>.</exception>
+    /// <remarks>
+    /// The provider starts with <paramref name="snapshot"/> itself, and the registered <see cref="IIndexUpdater"/>
+    /// continues it as <see cref="IndexUpdater.FromSnapshot(IndexSnapshotProvider, IndexSnapshot)"/> does: its changes
+    /// add to, replace and remove the documents of the snapshot, and the snapshot is not changed.
+    /// </remarks>
+    public static IServiceCollection AddSearchEngine(this IServiceCollection services, IndexSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return AddSnapshotServices(services, key: null, _ => snapshot);
+    }
+
+    /// <summary>
+    /// Registers an index that starts from the snapshot that <paramref name="snapshotFactory"/> returns, so the
+    /// application can load a saved snapshot when the index is first needed.
+    /// </summary>
+    /// <param name="services">The service collection to add the index to.</param>
+    /// <param name="snapshotFactory">Returns the content of the first snapshot.</param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="snapshotFactory"/> is
+    /// <see langword="null"/>.</exception>
+    /// <remarks>
+    /// <para>The factory runs once per container, on the thread that first resolves the provider, the updater or the
+    /// engine, and that thread waits for it. Its exceptions, such as the <see cref="InvalidDataException"/> of a
+    /// damaged file, surface from that resolution, and so does <see cref="InvalidOperationException"/> when the factory
+    /// returns <see langword="null"/>.</para>
+    /// <para>Otherwise it behaves like <see cref="AddSearchEngine(IServiceCollection, IndexSnapshot)"/>.</para>
+    /// </remarks>
+    public static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IndexSnapshot> snapshotFactory)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(snapshotFactory);
+        return AddSnapshotServices(services, key: null, snapshotFactory);
+    }
+
+    /// <summary>
+    /// Registers an index under a service key that starts from <paramref name="snapshot"/>. Otherwise it behaves like
+    /// <see cref="AddSearchEngine(IServiceCollection, IndexSnapshot)"/>.
+    /// </summary>
+    /// <param name="services">The service collection to add the index to.</param>
+    /// <param name="key">The service key of the index's provider, updater and engine.</param>
+    /// <param name="snapshot">The content of the first snapshot.</param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/>, <paramref name="key"/> or
+    /// <paramref name="snapshot"/> is <see langword="null"/>.</exception>
+    public static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IndexSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return AddSnapshotServices(services, key, _ => snapshot);
+    }
+
+    /// <summary>
+    /// Registers an index under a service key that starts from the snapshot that <paramref name="snapshotFactory"/>
+    /// returns. Otherwise it behaves like
+    /// <see cref="AddSearchEngine(IServiceCollection, Func{IServiceProvider, IndexSnapshot})"/>.
+    /// </summary>
+    /// <param name="services">The service collection to add the index to.</param>
+    /// <param name="key">The service key of the index's provider, updater and engine.</param>
+    /// <param name="snapshotFactory">Returns the content of the first snapshot.</param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/>, <paramref name="key"/> or
+    /// <paramref name="snapshotFactory"/> is <see langword="null"/>.</exception>
+    public static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(snapshotFactory);
+        return AddSnapshotServices(services, key, snapshotFactory);
+    }
+
+    /// <summary>
     /// Registers an index under a service key that uses <see cref="SearchTokenization.Default"/>, so several
     /// independent indexes can live in one container. Inject its services with
     /// <c>[FromKeyedServices("key")]</c>.
@@ -257,6 +338,19 @@ public static class ServiceCollectionExtensions
         return AddIndexServices(services, key, CopiedNow(initialEntries, tokenization), tokenization, ServiceLifetime.Scoped);
     }
 
+    // The registration of an index that starts from a snapshot: the first snapshot comes from the factory once per
+    // container, and the updater continues it (IndexUpdater.FromSnapshot).
+    private static IServiceCollection AddSnapshotServices(
+        IServiceCollection services,
+        string? key,
+        Func<IServiceProvider, IndexSnapshot> snapshotFactory)
+    {
+        services.AddKeyedSingleton(key, (sp, _) => new StartingIndex(
+            new Dictionary<int, IndexedEntry>(),
+            snapshotFactory(sp) ?? throw new InvalidOperationException("The snapshot factory returned null.")));
+        return AddProviderUpdaterAndEngine(services, key, tokenization: null, ServiceLifetime.Scoped);
+    }
+
     // The one registration of an index, keyed or not: a null key registers ordinary (non-keyed) services, and a
     // keyed lookup with a null key resolves them. The provider starts with a snapshot of the registered preset: empty
     // when initialIndex is null, otherwise built from the entries of initialIndex once per container (StartingIndex),
@@ -272,12 +366,23 @@ public static class ServiceCollectionExtensions
         services.AddKeyedSingleton(key, (sp, _) => initialIndex is null
             ? new StartingIndex(new Dictionary<int, IndexedEntry>(), IndexSnapshot.EmptyFor(tokenization))
             : StartingIndex.Build(initialIndex(sp).Entries, tokenization));
+        return AddProviderUpdaterAndEngine(services, key, tokenization, engineLifetime);
+    }
+
+    // The provider, updater and engine over the StartingIndex registered under the key. A null tokenization takes the
+    // one of the starting snapshot.
+    private static IServiceCollection AddProviderUpdaterAndEngine(
+        IServiceCollection services,
+        string? key,
+        SearchTokenization? tokenization,
+        ServiceLifetime engineLifetime)
+    {
         services.AddKeyedSingleton(key, (sp, k) =>
             new IndexSnapshotProvider(sp.GetRequiredKeyedService<StartingIndex>(k).Snapshot));
         services.AddKeyedSingleton<IIndexUpdater>(key, (sp, k) =>
         {
             var start = sp.GetRequiredKeyedService<StartingIndex>(k);
-            return new IndexUpdater(sp.GetRequiredKeyedService<IndexSnapshotProvider>(k), tokenization, start.Snapshot);
+            return new IndexUpdater(sp.GetRequiredKeyedService<IndexSnapshotProvider>(k), tokenization ?? start.Snapshot.Tokenization, start.Snapshot);
         });
 
         services.AddKeyedSingleton<IIndexSnapshotProvider>(key, (sp, k) =>
