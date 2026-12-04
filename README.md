@@ -19,6 +19,7 @@ dotnet add package SearchEngine.Sharp
 | Should I build an index or scan the directory each time? | [Index or plain scan](docs/file-search-guide.md#index-or-plain-scan) |
 | What exactly does a query match: tokens, operators, globs, regex, Unicode options, facets, sort order? | [docs/query-semantics.md](docs/query-semantics.md) |
 | What are the signatures, defaults and exceptions of a type? | [docs/api.md](docs/api.md) |
+| How do I save the index and load it on the next start instead of rebuilding it? | [docs/serialization.md](docs/serialization.md) |
 | How fast is it, how much memory does it take, and how do I tune progressive ingestion? | [docs/performance.md](docs/performance.md) |
 | What changed between versions? | [CHANGELOG.md](CHANGELOG.md) |
 | How do I run the benchmarks? | [benchmarks/README.md](benchmarks/README.md) |
@@ -108,6 +109,29 @@ List<int> ids = engine.Find("*.txt", WordMatchMethod.Exact); // [1]
 `AddKeyedSearchEngine` registers several independent indexes; see
 [ServiceCollectionExtensions](docs/api.md#servicecollectionextensions).
 
+### Saving and loading
+
+A snapshot can be written to a stream and read back, so an application starts with its index instead of building it
+from its source data again:
+
+```csharp
+using SearchEngine.Snapshots;
+
+// On exit, or on a timer:
+await using (var file = File.Create("index.snap"))
+    await provider.Current.WriteToAsync(file);
+
+// On the next start:
+IndexSnapshot snapshot = await IndexSnapshot.ReadFromAsync(File.OpenRead("index.snap"));
+var provider = new IndexSnapshotProvider();
+IndexUpdater updater = IndexUpdater.FromSnapshot(provider, snapshot);   // changes continue on the loaded index
+```
+
+The file is a point-in-time copy, not a log of later changes. A file that is cut, damaged, foreign or written by another
+format version throws `InvalidDataException`; rebuild the index then. Format, checks and how to replace a file safely:
+[docs/serialization.md](docs/serialization.md). With dependency injection, `AddSearchEngine(snapshot)` and
+`AddSearchEngine(sp => IndexSnapshot.ReadFrom(...))` register an index that starts from a snapshot.
+
 ### Indexing a long scan
 
 Every `IndexUpdater` call that changes an entry publishes a new snapshot with one more small segment, which a
@@ -146,6 +170,8 @@ language to one name at a time.
 - `SearchEngineSharp` parses the expression, resolves each term to a set of documents (a bitset), combines the
   sets with the boolean operators, applies the facet filter and turns the result into ids in the requested order.
   The bigram index for `Within` and the natural sort permutation are built on the first query that needs them.
+- `IndexSnapshot.WriteTo` and `ReadFrom` save and load a snapshot as a versioned, checksummed file, so a restart skips
+  the build; the file holds the segments as they are and loading rebuilds only the lookup tables.
 - `ProgressiveIndexIngestion` sits between a scanner and an updater: a bounded channel, a publisher that decides
   when to publish, and progress callbacks.
 - `NameMatcher` runs the same parser and matchers on a single name, without an index.

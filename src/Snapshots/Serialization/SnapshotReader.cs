@@ -116,7 +116,8 @@ internal static class SnapshotReader
         return new(CreateTokenization(indexSeparators, querySeparators, (UnicodeMatching)unicode), (int)segmentCount, (int)documentCount);
     }
 
-    // The shared presets where the separators are theirs, so a loaded index shares IndexSnapshot.Empty like a built one.
+    // The shared presets where the separators are theirs, so a loaded empty index shares IndexSnapshot.Empty like a
+    // built one.
     private static SearchTokenization CreateTokenization(string indexSeparators, string querySeparators, UnicodeMatching options)
     {
         var preset = indexSeparators == SearchTokenization.Default.IndexSeparators && querySeparators == SearchTokenization.Default.QuerySeparators
@@ -208,18 +209,10 @@ internal static class SnapshotReader
         var segment = new IndexSegment(
             recordIds, wordsArray, postingBytes, postingBitmaps, postingOffsets, wordEnds, wordLengths, postingCounts,
             PackedTexts.FromArrays(sortChars, sortStarts), facets);
-        for (int i = 0; i < segment.WordCount; i++)
-        {
-            if (segment.ExactPostings.IndexOf(segment.WordAt(i)) != i)
-                throw Corrupt("a segment lists the same token twice");
-        }
-
-        var ids = segment.Ids;
-        for (int local = 0; local < recordIds.Length; local++)
-        {
-            if (!ids.TryFind(recordIds[local], out int found) || found != local)
-                throw Corrupt($"a segment holds the id {recordIds[local]} twice");
-        }
+        if (segment.ExactPostings.HasDuplicate)
+            throw Corrupt("a segment lists the same token twice");
+        if (segment.Ids.HasDuplicate)
+            throw Corrupt("a segment holds the same id twice");
 
         return (segment, dead);
     }

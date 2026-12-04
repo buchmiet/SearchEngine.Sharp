@@ -71,8 +71,8 @@ internal sealed class DeadSet
         return new DeadSet(chunks, count);
     }
 
-    // The set whose documents are the bits of words (one bit per local ordinal, as ChunkAt holds them), for a segment of
-    // segmentLength documents; count is the number of set bits. The caller has checked both against the words
+    // The set whose documents are the bits of words (one bit per local ordinal, as ChunkAt holds them), for a segment
+    // of segmentLength documents; count is the number of set bits. The caller has checked both against the words
     // (SnapshotReader). A chunk without a set bit stays null.
     internal static DeadSet FromWords(ReadOnlySpan<ulong> words, int segmentLength, int count)
     {

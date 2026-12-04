@@ -114,6 +114,7 @@ The cost of each call is in [performance.md](performance.md#keeping-an-index-cur
 
 ```csharp
 IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization = null);
+static IndexUpdater FromSnapshot(IndexSnapshotProvider provider, IndexSnapshot snapshot);
 
 // Replace everything
 void RebuildFrom(IDictionary<int, string> entries);
@@ -142,6 +143,10 @@ bool ContainsEntry(int id);
   including the empty ones it publishes when it is created and after `Clear`.
 - The constructor replaces the provider's snapshot with an empty one; the updater never reads what the provider
   held before.
+- `FromSnapshot` creates an updater that continues `snapshot`, for example one loaded by `IndexSnapshot.ReadFrom`, and
+  publishes the snapshot to `provider`. The updater takes the preset of the snapshot, keeps its segments and dead
+  documents, and builds the id table of any segment that has none (a loaded snapshot has them). The snapshot is shared
+  and not changed. See [Saving and loading a snapshot](serialization.md).
 - A `string` entry is indexed as `new IndexedEntry(text, text)`.
 - `AddEntry`, `RefreshEntry` and `AddOrUpdateEntries` add the entry or replace the one with the same id. When the
   input of `AddOrUpdateEntries` or `RebuildFromAsync` holds an id more than once, the last value wins.
@@ -250,7 +255,27 @@ static readonly IndexSnapshot Empty;    // empty snapshot with SearchTokenizatio
 int DocumentCount { get; }
 int UniqueWordCount { get; }
 SearchTokenization Tokenization { get; }
+
+void WriteTo(Stream stream);
+Task WriteToAsync(Stream stream, CancellationToken cancellationToken = default);
+static IndexSnapshot ReadFrom(Stream stream);
+static Task<IndexSnapshot> ReadFromAsync(Stream stream, CancellationToken cancellationToken = default);
+IndexSnapshot Compact();
 ```
+
+- `WriteTo` writes the snapshot as it is (segments, dead documents, tokenization, ids, tokens and postings, sort texts,
+  facet values) in a versioned, checksummed format, so that an application can load it on its next start instead of
+  indexing again. It does not flush or dispose the stream, and the same snapshot always gives the same bytes. The file is
+  a point-in-time copy, not a log of later changes. Format and guarantees: [Saving and loading a snapshot](serialization.md).
+- `ReadFrom` reads a snapshot from a stream positioned at the start of a file, leaves the stream right after the file,
+  and checks everything it reads. A cut, damaged, foreign or other-version file throws `InvalidDataException` and returns
+  nothing; the message of an other-version file says to rebuild the index and save it again. It throws
+  `PlatformNotSupportedException` on a big-endian processor and for a snapshot whose `Compose` or `RemoveDiacritics`
+  option cannot run in globalization-invariant mode. The async methods throw `OperationCanceledException` when the token
+  is cancelled; a cancelled write leaves a partial file in the stream.
+- `Compact` returns a snapshot with the same live documents, in the same order, in one segment and without dead
+  documents (the snapshot itself when it already is). Write it for a smaller file; `WriteTo` of the snapshot is faster
+  and keeps the layout.
 
 ### `IndexSnapshotBuilder`
 
@@ -466,12 +491,16 @@ static IServiceCollection AddSearchEngine(this IServiceCollection services, IDic
 static IServiceCollection AddSearchEngine(this IServiceCollection services, IDictionary<int, string> initialEntries, SearchTokenization tokenization);
 static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IDictionary<int, string>> entriesFactory);
 static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IDictionary<int, string>> entriesFactory, SearchTokenization tokenization);
+static IServiceCollection AddSearchEngine(this IServiceCollection services, IndexSnapshot snapshot);
+static IServiceCollection AddSearchEngine(this IServiceCollection services, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
 static IServiceCollection AddSearchEngineTransient(this IServiceCollection services);
 static IServiceCollection AddSearchEngineTransient(this IServiceCollection services, SearchTokenization tokenization);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, SearchTokenization tokenization);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IDictionary<int, string> initialEntries);
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IDictionary<int, string> initialEntries, SearchTokenization tokenization);
+static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IndexSnapshot snapshot);
+static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
 ```
 
 - `IndexSnapshotProvider`, `IIndexSnapshotProvider` and `IIndexUpdater` are singletons. `ISearchEngine` is scoped,
@@ -482,5 +511,9 @@ static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services,
   given tokenization (`SearchTokenization.Default` when omitted), and the registered `IIndexUpdater` starts from
   the same entries and the same tokenization. A mutation of the updater therefore extends or changes the initial
   entries; it does not drop them.
-- There is no overload that takes a ready-made `IndexSnapshot`. A snapshot keeps neither the search text nor the
-  facet values of its entries, so an updater could not start from it.
+- The `IndexSnapshot` overloads register an index that starts from a ready-made snapshot, such as one loaded with
+  `IndexSnapshot.ReadFrom`. The provider starts with that snapshot, the registered `IIndexUpdater` continues it as
+  `IndexUpdater.FromSnapshot` does, and the tokenization is the one of the snapshot. The factory runs once, on the thread
+  that first resolves the index, and exceptions such as the `InvalidDataException` of a damaged file surface from that
+  resolution; a factory that returns `null` throws `InvalidOperationException` there. A lambda that returns `null` needs
+  a cast to say which factory it is.

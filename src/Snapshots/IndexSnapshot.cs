@@ -308,7 +308,7 @@ public sealed class IndexSnapshot
     /// results and their order (<see cref="SearchSortMode.SnapshotOrder"/>) are the same.</returns>
     /// <remarks>
     /// The segments are merged as the <see cref="IndexUpdater"/> merges them in the background, which takes time
-    /// linear in the postings of the snapshot (about a quarter of a second for a million documents). A file written
+    /// linear in the postings of the snapshot (about half a second for a million documents). A file written
     /// from the result is smaller when the index has had many changes, and loads into one segment, whose queries do not
     /// combine segments; <see cref="WriteTo(Stream)"/> of the snapshot itself is faster and keeps the layout.
     /// </remarks>
