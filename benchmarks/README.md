@@ -56,6 +56,9 @@ A BenchmarkDotNet suite that runs in process, with the memory diagnoser. The arg
 | `NaturalSortBenchmark`, `ProgressiveNaturalSortBenchmark` | What does natural sort cost on a new snapshot, and after each publish of a progressive scan? |
 | `FastBitSetBenchmark` | How fast are AND, OR, AND NOT, the population count and the set-bit enumeration of a result set, from 1,000 to 1,000,000 bits? |
 | `BitSetMaterializationBenchmark` | What does turning a result set into a list of ids in snapshot order cost, by number of hits? |
+| `WarmUpFirstQueryBenchmark`, `WarmUpCostBenchmark` | How long is the first `Within`, prefix glob and dense natural sort after `RebuildFrom`, with and without `IndexUpdaterOptions.WarmUp`, and how long does the warm-up take? |
+| `NaturalSortLimitBenchmark` | Where do selecting the first `limit` hits and walking the built permutation cost the same? This is `SelectivityThresholds.NaturalSortSelectCostRatio`. |
+| `PrefixRangeSegmentSizeBenchmark`, `PrefixRangeShareBenchmark` | Scan against prefix range by segment size (`PrefixRangeMinWords`) and by share of the tokens in the run (`PrefixRangeMaxShare`). |
 | `SnapshotBuildAllocationBenchmark` | How long does a snapshot build take and how much does it allocate? |
 
 ### Selectivity benchmarks

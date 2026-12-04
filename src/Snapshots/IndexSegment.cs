@@ -40,7 +40,8 @@ namespace SearchEngine.Snapshots;
 // A segment is immutable after construction except for three derived structures built on first use: the bigram index,
 // the tokens in text order and the sort permutation. Each is built at most once per segment: the first caller builds it under a per-structure
 // lock while concurrent first callers wait on that lock. A build that throws publishes nothing, so the next caller
-// builds again. Nothing is built at publish time. A segment outlives many snapshots
+// builds again. Nothing is built at publish time, unless the updater warms the segment on a background thread
+// (Warm), which takes the same paths as a query. A segment outlives many snapshots
 // (IndexSnapshot), so its structures survive the publishes of changes that do not touch it.
 internal sealed class IndexSegment
 {
@@ -133,6 +134,36 @@ internal sealed class IndexSegment
 
     // True once the sort permutation exists. Reading it never starts the build.
     internal bool IsSortedPermutationBuilt => Volatile.Read(ref _sortedPermutation) is not null;
+
+    // Builds the requested structures that are not built yet, through the paths a query takes. The text order is
+    // skipped for a segment that no glob uses it for (QueryMatcher.PrefixRangeMinWords). With a provider, the segment
+    // is rechecked against its current snapshot before each build, so a caller stops between two structures once a
+    // change has replaced the segment.
+    internal void Warm(WarmUpStructures structures, IndexSnapshotProvider? whilePublishedIn = null)
+    {
+        if (structures.HasFlag(WarmUpStructures.WithinIndex) && IsWanted(whilePublishedIn))
+            _ = BigramWordIndices;
+
+        if (structures.HasFlag(WarmUpStructures.PrefixOrder) && WordCount >= Query.QueryMatcher.PrefixRangeMinWords
+            && IsWanted(whilePublishedIn))
+            _ = WordsByText;
+
+        if (structures.HasFlag(WarmUpStructures.NaturalSort) && IsWanted(whilePublishedIn, mustBePrimary: true))
+            _ = GetSortedPermutation();
+    }
+
+    // With a provider: the segment is in its current snapshot and, for the sort permutation, is the largest segment of
+    // it, the only one whose permutation a natural sort reads (IndexSnapshot.Primary).
+    private bool IsWanted(IndexSnapshotProvider? provider, bool mustBePrimary = false)
+    {
+        if (provider is null)
+            return true;
+
+        var snapshot = provider.Current;
+        return mustBePrimary
+            ? snapshot.Segments.Length > 0 && ReferenceEquals(snapshot.Primary, this)
+            : Array.IndexOf(snapshot.Segments, this) >= 0;
+    }
 
     internal IndexSegment(
         int[] recordIds,

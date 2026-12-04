@@ -351,6 +351,43 @@ public static class ServiceCollectionExtensions
         return AddProviderUpdaterAndEngine(services, key, tokenization: null, ServiceLifetime.Scoped);
     }
 
+    /// <summary>
+    /// Sets the <see cref="IndexUpdaterOptions"/> of the index that one of the <c>AddSearchEngine</c> methods
+    /// registers without a key.
+    /// </summary>
+    /// <param name="services">The service collection that holds the index.</param>
+    /// <param name="options">The options of the index's updater.</param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="options"/> is
+    /// <see langword="null"/>.</exception>
+    /// <remarks>The call can come before or after the registration of the index. With
+    /// <see cref="IndexUpdaterOptions.WarmUp"/> set, an index registered with initial entries is warmed when its
+    /// <see cref="IIndexUpdater"/> is first resolved; resolving only the engine warms nothing.</remarks>
+    public static IServiceCollection ConfigureSearchEngine(this IServiceCollection services, IndexUpdaterOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(options);
+        return services.AddKeyedSingleton<IndexUpdaterOptions>(null, options);
+    }
+
+    /// <summary>
+    /// Sets the <see cref="IndexUpdaterOptions"/> of the index that one of the <c>AddKeyedSearchEngine</c> methods
+    /// registers under <paramref name="key"/>.
+    /// </summary>
+    /// <param name="services">The service collection that holds the index.</param>
+    /// <param name="key">The service key of the index.</param>
+    /// <param name="options">The options of the index's updater.</param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/>, <paramref name="key"/> or
+    /// <paramref name="options"/> is <see langword="null"/>.</exception>
+    public static IServiceCollection ConfigureKeyedSearchEngine(this IServiceCollection services, string key, IndexUpdaterOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(options);
+        return services.AddKeyedSingleton(key, options);
+    }
+
     // The one registration of an index, keyed or not: a null key registers ordinary (non-keyed) services, and a
     // keyed lookup with a null key resolves them. The provider starts with a snapshot of the registered preset: empty
     // when initialIndex is null, otherwise built from the entries of initialIndex once per container (StartingIndex),
@@ -382,7 +419,11 @@ public static class ServiceCollectionExtensions
         services.AddKeyedSingleton<IIndexUpdater>(key, (sp, k) =>
         {
             var start = sp.GetRequiredKeyedService<StartingIndex>(k);
-            return new IndexUpdater(sp.GetRequiredKeyedService<IndexSnapshotProvider>(k), tokenization ?? start.Snapshot.Tokenization, start.Snapshot);
+            return new IndexUpdater(
+                sp.GetRequiredKeyedService<IndexSnapshotProvider>(k),
+                tokenization ?? start.Snapshot.Tokenization,
+                start.Snapshot,
+                sp.GetKeyedService<IndexUpdaterOptions>(k));
         });
 
         services.AddKeyedSingleton<IIndexSnapshotProvider>(key, (sp, k) =>

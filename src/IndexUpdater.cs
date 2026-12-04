@@ -32,6 +32,14 @@ namespace SearchEngine;
 // A change either completes (segment built, new list published) or leaves everything as it was: the segment is built
 // before any state changes, and the state is replaced in one step. RebuildFrom swaps in its new segment only after
 // the build succeeded.
+//
+// ── Warm-up ──
+// With IndexUpdaterOptions.WarmUp set, a large segment that was just published is queued for one background worker,
+// which builds the chosen structures through the paths a query takes (IndexSegment.Warm), so a query that arrives
+// meanwhile waits for the same build or starts it, and nothing is built twice. The worker takes no part in _gate and
+// reads the published snapshot to see whether a segment is still in the index: a queued segment that a change has
+// replaced is dropped before its turn, and a segment being warmed is rechecked between structures. At most one build
+// that is already running outlives its segment. _warmLock guards only the queue.
 
 /// <summary>
 /// Keeps the entries of an index and publishes a new snapshot to the <see cref="IndexSnapshotProvider"/> after
@@ -59,6 +67,17 @@ public sealed class IndexUpdater : IIndexUpdater
     private long _epoch;
     private Exception? _mergeFault;
 
+    // Warm-up (see Warm-up above).
+    private readonly WarmUpStructures _warmUp;
+    private readonly int _warmUpMinimumDocuments;
+    private readonly Lock _warmLock = new();
+    private readonly Queue<IndexSegment> _warmQueue = [];
+    private bool _warmRunning;
+
+    // Called on the warm-up worker after it took a segment from the queue and before it warms it (tests hold the
+    // worker here while changes replace segments).
+    internal Action? OnWarmUpDequeued { get; set; }
+
     // What the merges did so far, for tests and benchmarks.
     internal MergeStatistics Statistics { get; } = new();
 
@@ -77,30 +96,46 @@ public sealed class IndexUpdater : IIndexUpdater
     /// <remarks>The updater does not read the snapshot that <paramref name="provider"/> already holds: it replaces
     /// it with an empty one, and every later snapshot is built only from the entries given to the updater.</remarks>
     public IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization = null)
-        : this(provider, tokenization, MergePolicy.Default)
+        : this(provider, tokenization, MergePolicy.Default, null)
     {
     }
 
-    internal IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization, MergePolicy policy)
+    /// <summary>Creates an empty updater as <see cref="IndexUpdater(IndexSnapshotProvider, SearchTokenization?)"/>
+    /// does, with optional behavior such as warming the lookup structures of large segments.</summary>
+    /// <param name="provider">The provider that receives every snapshot this updater builds.</param>
+    /// <param name="tokenization">The preset of every snapshot this updater builds;
+    /// <see cref="SearchTokenization.Default"/> when <see langword="null"/>.</param>
+    /// <param name="options">The options; the defaults when <see langword="null"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="provider"/> is <see langword="null"/>.</exception>
+    public IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization, IndexUpdaterOptions? options)
+        : this(provider, tokenization, MergePolicy.Default, options)
+    {
+    }
+
+    internal IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization, MergePolicy policy, IndexUpdaterOptions? options = null)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _tokenization = tokenization ?? SearchTokenization.Default;
         _policy = policy;
+        (_warmUp, _warmUpMinimumDocuments) = WarmSettings(options);
         _provider.Publish(IndexSnapshot.EmptyFor(_tokenization));
     }
 
     // Dependency injection: the provider already holds seedSnapshot, built with tokenization
     // (IndexSnapshotBuilder.BuildFolded), so nothing is published here and the first change keeps its segment.
-    internal IndexUpdater(IndexSnapshotProvider provider, SearchTokenization tokenization, IndexSnapshot seedSnapshot)
+    internal IndexUpdater(IndexSnapshotProvider provider, SearchTokenization tokenization, IndexSnapshot seedSnapshot, IndexUpdaterOptions? options = null)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _tokenization = tokenization;
         _policy = MergePolicy.Default;
+        (_warmUp, _warmUpMinimumDocuments) = WarmSettings(options);
         _segments = [.. seedSnapshot.Segments];
         _dead = [.. seedSnapshot.Dead];
         foreach (var segment in _segments)
             _ = segment.Ids;
         _liveCount = seedSnapshot.DocumentCount;
+        foreach (var segment in _segments)
+            WarmLater(segment);
     }
 
     /// <summary>Creates an updater that continues the index of <paramref name="snapshot"/>, for example one loaded
@@ -125,6 +160,9 @@ public sealed class IndexUpdater : IIndexUpdater
         provider.Publish(snapshot);
         return updater;
     }
+
+    private static (WarmUpStructures Structures, int MinimumDocuments) WarmSettings(IndexUpdaterOptions? options)
+        => options is null ? (WarmUpStructures.None, int.MaxValue) : (options.WarmUp, options.WarmUpMinimumDocuments);
 
     /// <inheritdoc />
     public int EntryCount
@@ -289,6 +327,78 @@ public sealed class IndexUpdater : IIndexUpdater
         get { lock (_gate) return _mergeFault; }
     }
 
+    // Queues a published segment for the warm-up worker when warming is on and the segment is large enough. Called
+    // after the segment was published.
+    private void WarmLater(IndexSegment segment)
+    {
+        if (_warmUp == WarmUpStructures.None || segment.DocumentCount < _warmUpMinimumDocuments)
+            return;
+
+        lock (_warmLock)
+        {
+            // Drops the segments that were replaced while they waited, so the queue never keeps them alive.
+            for (int n = _warmQueue.Count; n > 0; n--)
+            {
+                var queued = _warmQueue.Dequeue();
+                if (IsPublished(queued))
+                    _warmQueue.Enqueue(queued);
+            }
+
+            _warmQueue.Enqueue(segment);
+            if (_warmRunning)
+                return;
+
+            _warmRunning = true;
+        }
+
+        Task.Run(WarmWorker);
+    }
+
+    private bool IsPublished(IndexSegment segment) => Array.IndexOf(_provider.Current.Segments, segment) >= 0;
+
+    private void WarmWorker()
+    {
+        while (true)
+        {
+            IndexSegment? segment;
+            lock (_warmLock)
+            {
+                if (!_warmQueue.TryDequeue(out segment))
+                {
+                    _warmRunning = false;
+                    return;
+                }
+            }
+
+            try
+            {
+                OnWarmUpDequeued?.Invoke();
+                if (IsPublished(segment))
+                    segment.Warm(_warmUp, _provider);
+            }
+            catch (Exception)
+            {
+                // Warming only saves a query the build. A build that failed published nothing, so the first query that
+                // needs the structure builds it again and sees the failure itself.
+            }
+        }
+    }
+
+    // Blocks until the warm-up worker has nothing queued and is idle (tests, benchmarks).
+    internal void WaitForWarmUp()
+    {
+        while (true)
+        {
+            lock (_warmLock)
+            {
+                if (!_warmRunning && _warmQueue.Count == 0)
+                    return;
+            }
+
+            Thread.Sleep(1);
+        }
+    }
+
     // Blocks until no merge runs and none is due (tests, benchmarks).
     internal void WaitForMerges()
     {
@@ -349,6 +459,7 @@ public sealed class IndexUpdater : IIndexUpdater
         _dead = new DeadSet?[_segments.Length];
         _liveCount = segment.DocumentCount;
         Publish();
+        WarmLater(segment);
     }
 
     // The segment that holds the live copy of an id, and its local ordinal.
@@ -483,6 +594,8 @@ public sealed class IndexUpdater : IIndexUpdater
             _dead = dead;
             _liveCount += added.Count - kills.Count;
             Publish();
+            if (fresh is not null)
+                WarmLater(fresh);
             KickMerges();
             return existed;
         }
@@ -719,6 +832,8 @@ public sealed class IndexUpdater : IIndexUpdater
         _segments = [.. segments];
         _dead = [.. dead];
         Publish();
+        if (merged.DocumentCount > 0 && segments.Contains(merged))
+            WarmLater(merged);
     }
 
     private sealed class MergeJob(IndexSegment[] inputs, DeadSet?[] deadAtStart, long epoch)

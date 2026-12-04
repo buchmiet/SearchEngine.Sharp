@@ -169,7 +169,8 @@ language to one name at a time.
   query. A change that fails leaves the published snapshot as it was.
 - `SearchEngineSharp` parses the expression, resolves each term to a set of documents (a bitset), combines the
   sets with the boolean operators, applies the facet filter and turns the result into ids in the requested order.
-  The bigram index for `Within` and the natural sort permutation are built on the first query that needs them.
+  The bigram index for `Within` and the natural sort permutation are built on the first query that needs them,
+  or ahead of it on a background thread when `IndexUpdaterOptions.WarmUp` asks for it.
 - `IndexSnapshot.WriteTo` and `ReadFrom` save and load a snapshot as a versioned, checksummed file, so a restart skips
   the build; the file holds the segments as they are and loading rebuilds only the lookup tables.
 - `ProgressiveIndexIngestion` sits between a scanner and an updater: a bounded channel, a publisher that decides
