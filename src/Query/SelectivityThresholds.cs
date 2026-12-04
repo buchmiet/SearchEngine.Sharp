@@ -17,9 +17,12 @@ internal static class SelectivityThresholds
     // (FacetSelectivityBenchmark, 100,000 documents, filter passing half of them); 75% leaves a margin.
     internal const double FacetOnHitsMaxFraction = 0.75;
 
-    // Cost of the top-limit selection of one hit (a sort key and a comparison with the heap root) relative to testing
-    // one document while walking the built permutation (a bit test). A key is about an order of magnitude dearer.
-    internal const double NaturalSortSelectCostRatio = 12;
+    // Cost of the top-limit selection of one hit (a sort key and a comparison with the heap root) relative to one step of
+    // walking the built permutation (a bit test). The strategies cost the same at 220 to 440 times
+    // (NaturalSortLimitBenchmark, 100,000 and 1,000,000 documents, limits 10 and 100, crossovers at 150 to 670 hits:
+    // limit * documents / hits^2 = 224 to 436); 256 sits inside that range. A smaller ratio selects more hits than
+    // the crossover, where the walk is faster.
+    internal const double NaturalSortSelectCostRatio = 256;
 
     // limit is the number of results wanted. Below the hit count and with the permutation built, walking it stops
     // after about limit * documentCount / hitCount documents, and selecting the top limit hits costs one key per hit:
