@@ -107,6 +107,32 @@ public sealed class IndexSnapshot
         DocumentCount = documents;
     }
 
+    /// <summary>
+    /// Builds the requested lookup structures now, on the calling thread, instead of on the first query that needs
+    /// them.
+    /// </summary>
+    /// <param name="structures">The structures to build; those already built are left as they are.</param>
+    /// <remarks>
+    /// Every segment is warmed, however small. <see cref="WarmUpStructures.NaturalSort"/> builds the order of the largest
+    /// segment and that of the documents outside it, which belongs to this snapshot only. The call can take seconds on
+    /// millions of documents and does not block queries; a query that needs a structure under construction waits for
+    /// that build. Safe to call from several threads. <see cref="IndexUpdaterOptions.WarmUp"/> warms in the background
+    /// without a call.
+    /// </remarks>
+    public void WarmUp(WarmUpStructures structures)
+    {
+        var perSegment = structures & ~WarmUpStructures.NaturalSort;
+        foreach (var segment in Segments)
+            segment.Warm(perSegment);
+
+        // Only the largest segment has a permutation that a natural sort reads.
+        if (structures.HasFlag(WarmUpStructures.NaturalSort) && Segments.Length > 0)
+        {
+            Primary.Warm(WarmUpStructures.NaturalSort);
+            _ = OtherOrder;
+        }
+    }
+
     // The largest segment; its sort permutation is the backbone of the natural order.
     internal IndexSegment Primary => Segments[PrimaryIndex];
 

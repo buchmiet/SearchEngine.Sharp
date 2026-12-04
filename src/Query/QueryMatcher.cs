@@ -85,8 +85,15 @@ internal static class QueryMatcher
     // A match starts with the literal characters before the first wildcard, compared code unit by code unit whatever the
     // case folding or unit mode, so a segment of PrefixRangeMinWords tokens or more visits only the tokens that start with
     // them (IndexSegment.WordsByText) and the matcher still makes the final decision. useTextOrder false forces the
-    // scan (read by tests).
-    internal static FastBitSet MatchGlob(string pattern, QueryContext qc, IndexSnapshot snapshot, bool useTextOrder = true)
+    // scan (read by tests). minWords and maxShare replace the two constants below (read by tests and by the
+    // benchmarks that measure them).
+    internal static FastBitSet MatchGlob(
+        string pattern,
+        QueryContext qc,
+        IndexSnapshot snapshot,
+        bool useTextOrder = true,
+        int minWords = PrefixRangeMinWords,
+        int maxShare = PrefixRangeMaxShare)
     {
         var prefix = pattern.AsSpan(0, pattern.AsSpan().IndexOfAny('*', '?'));
         int minLength = GlobMatcher.MinMatchLength(pattern);
@@ -98,10 +105,10 @@ internal static class QueryMatcher
         {
             var segment = snapshot.Segments[s];
             int offset = snapshot.Offsets[s];
-            if (useTextOrder && !prefix.IsEmpty && segment.WordCount >= PrefixRangeMinWords)
+            if (useTextOrder && !prefix.IsEmpty && segment.WordCount >= minWords)
             {
                 var (start, end) = segment.PrefixRange(prefix);
-                if ((long)(end - start) * PrefixRangeMaxShare <= segment.WordCount)
+                if ((long)(end - start) * maxShare <= segment.WordCount)
                 {
                     MatchGlobRange(shape, minLength, maxLength, segment, start, end, offset, result);
                     continue;
@@ -117,12 +124,19 @@ internal static class QueryMatcher
         return result;
     }
 
-    // Smaller segments are scanned: the scan is cheap, and a text order is not worth building for them.
-    private const int PrefixRangeMinWords = 256;
+    // Smaller segments are scanned: the scan is cheap, and a text order is not worth building for them. With the order
+    // built, visiting the run beats the scan at every size from 64 tokens up (PrefixRangeSegmentSizeBenchmark: 0.15
+    // against 0.30 µs at 64 tokens, 0.23 against 0.96 µs at 256, 1.5 against 13.4 µs at 4,096), but the saving is
+    // below 0.5 µs under 128 tokens, and the build (3 µs at 256 tokens) repays after 3 to 6 queries. The value is a
+    // judgment inside that flat region; no measurement singles out 256.
+    internal const int PrefixRangeMinWords = 256;
 
-    // A run longer than 1 / PrefixRangeMaxShare of the tokens is scanned: the scan reads the tokens in order, and a run
-    // that long costs about as much as the scan.
-    private const int PrefixRangeMaxShare = 5;
+    // A run of 1 / PrefixRangeMaxShare of the tokens or more is scanned: the scan reads the tokens in order, and the run
+    // is read through the text order. Range and scan cost the same at a share of 14% of 1,000,000 tokens for a pattern
+    // that matches the whole run (20% when few of the run match) and at 37% of 100,000 tokens
+    // (PrefixRangeShareBenchmark); 8 (12.5%) sits below the crossover of the larger segment, where a wrong choice costs
+    // milliseconds, and costs at most 0.4 ms at 100,000 tokens.
+    internal const int PrefixRangeMaxShare = 8;
 
     private static void MatchGlobRange(GlobMatcher.Shape shape, int minLength, int maxLength, IndexSegment segment, int start, int end, int offset, FastBitSet result)
     {

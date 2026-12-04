@@ -16,9 +16,25 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
   `IndexUpdater.FromSnapshot(provider, snapshot)` and `AddSearchEngineFromSnapshot` / `AddKeyedSearchEngineFromSnapshot` (an `IndexSnapshot` or a factory) continue a loaded snapshot with all its dead documents. Format:
   [docs/serialization.md](docs/serialization.md); costs: [Restart from a snapshot](docs/performance.md#restart-from-a-snapshot).
   The profiling harness has a `snapshot` mode.
+- `IndexUpdaterOptions` (`WarmUp`, `WarmUpMinimumDocuments`), `WarmUpStructures`, an `IndexUpdater` constructor that
+  takes the options, `IndexSnapshot.WarmUp` and `ConfigureSearchEngine` / `ConfigureKeyedSearchEngine`: opt-in
+  background building of the bigram index, the glob text order and the natural sort permutation after a large segment
+  is published by `RebuildFrom`, a large batch, a merge or the registered initial entries. Off by default. On a
+  4-vCPU VM shared with other jobs, 10^6 paths, the first `Within`, prefix glob and dense natural sort after
+  `RebuildFrom` took 122 ms, 295 ms and 1.58 s without warm-up and 1.6 ms, 0.4 ms and 2.5 ms with it; the warm-up
+  itself takes 1.84 s of one background thread. See
+  [Warming ahead of the first query](docs/performance.md#warming-ahead-of-the-first-query).
+- Micro-benchmarks behind the heuristic constants: `NaturalSortLimitBenchmark`, `PrefixRangeSegmentSizeBenchmark`,
+  `PrefixRangeShareBenchmark`, `WarmUpFirstQueryBenchmark`, `WarmUpCostBenchmark`.
 
 ### Changed
 
+- Two heuristics were retuned from benchmarks: a limited natural sort selects the first `limit` hits only while
+  `hits^2 * 256 <= limit * documents` (was 12; the crossover measured 224 to 436), and a glob prefix run of an eighth
+  of the tokens or more is scanned (was a fifth; crossover 14% at 10^6 tokens). Results are unchanged. Both rest on
+  partial data: the full `NaturalSortLimitBenchmark` grid was cut short (only 10^5 and 10^6 documents at limits 10 and
+  100 were usable) and the share benchmark ran one pass; rerun them before relying on the exact values. The 256-token
+  minimum for the text order stays: range beats scan at every size from 64 tokens, so no value is singled out.
 - Posting lists are compressed. Each token picks a form by its number of documents and their density: one document
   is stored inline, with no payload; other lists store gaps in blocks of 64 with the bit width of the largest gap in
   the block; a token in at least 3% of the documents stores a bitmap when it is at most 4 times the packed size, and
@@ -67,7 +83,7 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
 - A glob with literal characters before its first `*` or `?` (`rep*`, `img_*`, `dsc?????`, `rep*t`) tests only the
   tokens that start with them instead of every token. Results are unchanged. Each segment keeps its tokens sorted by
   text, built by the first such query (0.10 s warm for 304,000 tokens, 4 bytes per token, nothing at publish time;
-  segments of fewer than 256 tokens and prefixes shared by a fifth or more of the tokens are scanned as before). On a
+  segments of fewer than 256 tokens and prefixes shared by an eighth or more of the tokens are scanned as before). On a
   4-vCPU Xeon VM at 10^6 names (medians of three interleaved runs of `benchmarks/SearchEngine.ThreeWayBenchmark`, the
   machine shared with other jobs), `rep*` takes 0.03 ms to count and 0.2 ms to return the ids, down from 1.4 ms and
   1.6 ms; `dsc?????` counts in 1.3 ms instead of 1.8 ms, since adding its 40,043 hits dominates. `*ing`, `*port*`

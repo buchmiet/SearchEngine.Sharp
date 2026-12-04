@@ -211,7 +211,39 @@ The text order was measured on a 4-vCPU Xeon VM, as the median of nine builds af
 8 bytes per token of temporary memory. The permutation was measured on `SyntheticPathFeed` paths (6 to 7 tokens per sort text); the bigram index on both
 corpora. `Exact`, glob and regex queries never build the bigram index.
 
+### Warming ahead of the first query
+
+`IndexUpdaterOptions.WarmUp` builds the three structures on a background thread after the updater publishes a
+large segment (default: at least 100,000 documents; off unless set), and `IndexSnapshot.WarmUp` builds them on the
+calling thread. The first query of each kind after a `RebuildFrom` then costs what it costs later. Writers and
+readers are never blocked; a query that arrives during the warm-up waits for the build in progress. Warming a segment
+that a change has replaced is skipped, and the sort permutation is built only for the largest segment.
+
+Measured with `WarmUpFirstQueryBenchmark` and `WarmUpCostBenchmark` at 10^6 `SyntheticPathFeed` paths (about one
+distinct token per document, the largest the structures get), 5 iterations each, on a shared 4-vCPU VM:
+
+| First query after `RebuildFrom` | Not warmed | Warmed | Warm-up time alone |
+|---|---:|---:|---:|
+| `Within` `r17` (bigram index) | 122 ms | 1.6 ms | 116 ms |
+| Prefix glob `file12*` (text order) | 295 ms | 0.4 ms | 258 ms |
+| `NaturalSortAscending`, first 100 of 90% of the documents (permutation) | 1.58 s | 2.5 ms | 1.31 s |
+| All three | | | 1.84 s, 286 MB allocated |
+
+At 10^5 documents the warm-up takes 10 ms, 20 ms and 76 ms (116 ms for all). The cost is the CPU time of one
+background thread and the garbage of the builds (the permutation allocates about 160 MB at 10^6 documents), which
+competes with the writers and queries for the cores while it runs. The order of the documents outside the largest
+segment is rebuilt for every snapshot and is not warmed in the background.
+
 ### Per query
+
+The thresholds below come from committed benchmarks (`NaturalSortLimitBenchmark`, `PrefixRangeSegmentSizeBenchmark`,
+`PrefixRangeShareBenchmark`; shared 4-vCPU VM, 5 to 10 iterations). Selecting the first `limit` hits and walking the
+permutation cost the same at 150 to 670 hits for limits of 10 and 100 at 10^5 and 10^6 documents, that is at
+`hits^2 * 256 = limit * documents` (measured 224 to 436; the former 12 chose selection far too often). The glob
+text order beats a scan at every segment size from 64 tokens (0.15 against 0.30 µs) to 4,096 (1.5 against 13.4 µs),
+so 256 tokens stays as a judgment: the saving is under 0.5 µs below 128 tokens, and the build repays in 3 to 6 queries.
+Visiting a prefix run costs the same as the scan at 14% of 10^6 tokens (37% of 10^5), so a run of an eighth or more
+is scanned (it was a fifth).
 
 - An exact term that is the whole expression (also with `enableOperators: true`), with `SnapshotOrder`, reads the
   term's posting list directly, and a facet filter is checked only on those postings. Any other query evaluates
@@ -229,7 +261,7 @@ corpora. `Exact`, glob and regex queries never build the bigram index.
 - A glob term with literal characters before its first `*` or `?` (`rep*`, `dsc?????`, `img_*`) binary-searches the
   tokens of each segment, sorted by text, and tests only those that start with them. The answer is the same as
   that of a scan, because a match must start with those characters. A pattern that starts with a wildcard (`*ing`,
-  `*port*`) scans the vocabulary, as does a segment of fewer than 256 tokens and a prefix that a fifth or more of the
+  `*port*`) scans the vocabulary, as does a segment of fewer than 256 tokens and a prefix that an eighth or more of the
   tokens start with; tokens shorter than the pattern's minimum length are skipped. Patterns of the shapes `abc*`,
   `*abc`, `*abc*` and `ab*cd` (no `?`) use vectorized string search. On a 4-vCPU Xeon VM at 10^6 names (the
   `ThreeWayBenchmark`, medians of three interleaved runs, the machine shared with other jobs), `rep*` fell from 1.4 ms
@@ -246,7 +278,7 @@ corpora. `Exact`, glob and regex queries never build the bigram index.
 - `Find` with `maxResults` stops once it has the ids. A single term in `SnapshotOrder` reads only the first
   postings, and any other query in `SnapshotOrder` copies only the first set bits of its bitset. `NaturalSortAscending`
   with the permutation built walks it to the Nth hit, which reads about `maxResults * N / hits` documents, unless
-  the hits number `sqrt(maxResults * N / 12)` or fewer. In that case, and whenever the permutation is not built and the
+  the hits number `sqrt(maxResults * N / 256)` or fewer. In that case, and whenever the permutation is not built and the
   result is up to 80% of the documents, it keeps the best `maxResults` hits in a heap instead of sorting all of them, one sort key per hit and no allocation for a hit that
   does not enter the heap. A limit never builds the permutation by itself; the rule above for results of more than
   80% of the documents still applies. The query still evaluates into the bitset, so a limit saves nothing on a

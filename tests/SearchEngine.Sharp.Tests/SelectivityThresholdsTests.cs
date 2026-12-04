@@ -34,4 +34,12 @@ public class SelectivityThresholdsTests
     [Arguments(100_000, 100_000, false)]
     public async Task A_facet_filter_tests_only_the_hits_up_to_75_percent(int hits, int documents, bool expected)
         => await Assert.That(SelectivityThresholds.UseFacetOnHitsPath(hits, documents)).IsEqualTo(expected);
+
+    [Test]
+    [Arguments(197, 1_000_000, 10, true)]
+    [Arguments(198, 1_000_000, 10, false)]
+    [Arguments(625, 1_000_000, 100, true)]
+    [Arguments(626, 1_000_000, 100, false)]
+    public async Task With_a_limit_the_hits_are_selected_while_hits_squared_times_256_is_at_most_limit_times_documents(int hits, int documents, int limit, bool expected)
+        => await Assert.That(SelectivityThresholds.UseSortKPath(hits, documents, permutationBuilt: true, limit)).IsEqualTo(expected);
 }

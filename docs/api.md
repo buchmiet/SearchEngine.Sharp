@@ -115,6 +115,7 @@ The cost of each call is in [performance.md](performance.md#keeping-an-index-cur
 ```csharp
 IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization = null);
 static IndexUpdater FromSnapshot(IndexSnapshotProvider provider, IndexSnapshot snapshot);
+IndexUpdater(IndexSnapshotProvider provider, SearchTokenization? tokenization, IndexUpdaterOptions? options);
 
 // Replace everything
 void RebuildFrom(IDictionary<int, string> entries);
@@ -147,6 +148,8 @@ bool ContainsEntry(int id);
   publishes the snapshot to `provider`. The updater takes the preset of the snapshot, keeps its segments and dead
   documents, and builds the id table of any segment that has none (a loaded snapshot has them). The snapshot is shared
   and not changed. See [Saving and loading a snapshot](serialization.md).
+- `options` is optional; without it nothing is built ahead of a query. See
+  [`IndexUpdaterOptions`](#indexupdateroptions-warmupstructures-flags).
 - A `string` entry is indexed as `new IndexedEntry(text, text)`.
 - `AddEntry`, `RefreshEntry` and `AddOrUpdateEntries` add the entry or replace the one with the same id. When the
   input of `AddOrUpdateEntries` or `RebuildFromAsync` holds an id more than once, the last value wins.
@@ -160,6 +163,38 @@ bool ContainsEntry(int id);
 - The updater keeps its own copy of every entry, and that copy is the source of every snapshot it builds.
 - `SnapshotOrder` follows `RebuildFrom` and then the order in which entries were added, until an entry is removed
   or replaced; after that the order is not specified until the next `RebuildFrom` or `Clear`.
+
+### `IndexUpdaterOptions`, `WarmUpStructures` (flags)
+
+```csharp
+sealed class IndexUpdaterOptions
+{
+    WarmUpStructures WarmUp { get; init; }          // default None
+    int WarmUpMinimumDocuments { get; init; }       // default 100,000; at least 1
+}
+
+[Flags] enum WarmUpStructures { None = 0, WithinIndex = 1, PrefixOrder = 2, NaturalSort = 4, All = 7 }
+```
+
+Builds the lookup structures that otherwise wait for the first query of their kind
+([Work deferred to the first query](performance.md#work-deferred-to-the-first-query)), on a background thread, after
+the updater publishes a large segment. Off by default.
+
+- A segment is large when it has `WarmUpMinimumDocuments` documents or more. `RebuildFrom` and `RebuildFromAsync`
+  publish one, so does a change that adds that many documents at once, a background merge whose result is that large,
+  and the index that `AddSearchEngine` registers with initial entries (when its `IIndexUpdater` is first resolved).
+- `WithinIndex` is the substring index for `Within` terms of two or more characters. `PrefixOrder` is the token
+  order for globs with a literal prefix; a segment of fewer than 256 tokens never uses it and is skipped.
+  `NaturalSort` is the order of the largest segment of the snapshot that `NaturalSortAscending` walks; a segment
+  that is not the largest of the index is skipped.
+- Warming never delays a change or a query. A query that needs a structure while it is being built waits for that
+  build, and nothing is built twice. A segment that a later change replaced is not warmed; a build that has begun
+  is not interrupted. Segments are warmed one at a time, in the order they were published.
+- The order of the documents outside the largest segment (`IndexSnapshot.OtherOrder`, internal) belongs to one
+  snapshot, which the next change replaces, so the background warm-up does not build it. `IndexSnapshot.WarmUp`
+  does.
+- A build that fails in the background is dropped; the first query that needs the structure builds it again and
+  sees the failure.
 
 ### `IIndexSnapshotProvider`, `IndexSnapshotProvider`
 
@@ -261,6 +296,7 @@ Task WriteToAsync(Stream stream, CancellationToken cancellationToken = default);
 static IndexSnapshot ReadFrom(Stream stream);
 static Task<IndexSnapshot> ReadFromAsync(Stream stream, CancellationToken cancellationToken = default);
 IndexSnapshot Compact();
+void WarmUp(WarmUpStructures structures);
 ```
 
 - `WriteTo` writes the snapshot as it is (segments, dead documents, tokenization, ids, tokens and postings, sort texts,
@@ -276,6 +312,12 @@ IndexSnapshot Compact();
 - `Compact` returns a snapshot with the same live documents, in the same order, in one segment and without dead
   documents (the snapshot itself when it already is). Write it for a smaller file; `WriteTo` of the snapshot is faster
   and keeps the layout.
+
+`WarmUp` builds the chosen structures of every segment of the snapshot now, on the calling thread, and for
+`NaturalSort` also the order of the documents outside the largest segment. Use it to choose the thread and the moment
+(for example `await Task.Run(() => provider.Current.WarmUp(WarmUpStructures.All))` after publishing by hand), or to
+warm a snapshot after a series of small changes. It builds only what is missing, can take seconds at millions of
+documents, does not block queries, and may be called from several threads.
 
 ### `IndexSnapshotBuilder`
 
@@ -501,11 +543,15 @@ static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services,
 static IServiceCollection AddKeyedSearchEngine(this IServiceCollection services, string key, IDictionary<int, string> initialEntries, SearchTokenization tokenization);
 static IServiceCollection AddKeyedSearchEngineFromSnapshot(this IServiceCollection services, string key, IndexSnapshot snapshot);
 static IServiceCollection AddKeyedSearchEngineFromSnapshot(this IServiceCollection services, string key, Func<IServiceProvider, IndexSnapshot> snapshotFactory);
+static IServiceCollection ConfigureSearchEngine(this IServiceCollection services, IndexUpdaterOptions options);
+static IServiceCollection ConfigureKeyedSearchEngine(this IServiceCollection services, string key, IndexUpdaterOptions options);
 ```
 
 - `IndexSnapshotProvider`, `IIndexSnapshotProvider` and `IIndexUpdater` are singletons. `ISearchEngine` is scoped,
   or transient with `AddSearchEngineTransient`.
 - The keyed overloads register independent indexes; inject them with `[FromKeyedServices("key")]`.
+- `ConfigureSearchEngine` and `ConfigureKeyedSearchEngine` set the `IndexUpdaterOptions` of the index with that
+  key (or no key), before or after its registration. Without them the updater uses the defaults.
 - The `initialEntries` overloads copy the dictionary when they are called. `entriesFactory` runs once, when the
   index or its updater is first resolved. In both cases the first snapshot is built from these entries with the
   given tokenization (`SearchTokenization.Default` when omitted), and the registered `IIndexUpdater` starts from
