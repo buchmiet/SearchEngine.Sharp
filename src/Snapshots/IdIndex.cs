@@ -21,10 +21,20 @@ internal sealed class IdIndex
         {
             int slot = Hash(recordIds[local], _shift);
             while (_slots[slot] != 0)
+            {
+                if (_recordIds[_slots[slot] - 1] == recordIds[local])
+                    HasDuplicate = true;
+
                 slot = (slot + 1) & _mask;
+            }
+
             _slots[slot] = local + 1;
         }
     }
+
+    // True when an id occurs twice, which a segment never has; a lookup then finds only the first of them (read by the
+    // snapshot reader, which rejects such a file).
+    internal bool HasDuplicate { get; private set; }
 
     // The slots for count ids: the smallest power of two, at least 4, that holds them at most half full.
     internal static int CapacityFor(int count)

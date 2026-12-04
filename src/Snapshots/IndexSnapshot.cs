@@ -217,6 +217,124 @@ public sealed class IndexSnapshot
         return new(ordinals, primaryRanks);
     }
 
+    /// <summary>
+    /// Writes the snapshot to a stream in the snapshot file format (see docs/serialization.md), so that an application
+    /// can load it on its next start instead of building the index from its source data.
+    /// </summary>
+    /// <param name="stream">A writable stream. It is not flushed or disposed.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="stream"/> does not support writing.</exception>
+    /// <exception cref="PlatformNotSupportedException">The processor is big-endian.</exception>
+    /// <remarks>
+    /// <para>The file is a point-in-time copy of this snapshot as it is: its segments, their dead documents, and the
+    /// tokenization. It holds the ids, the tokens and their postings, the sort texts and the facet values, but not
+    /// the names that were indexed. Writing takes time linear in the size of the snapshot and memory for a buffer of
+    /// 256 KiB, a few small arrays, and one bit per document for a segment with dead documents. Other threads may
+    /// query the snapshot and publish new ones meanwhile.</para>
+    /// <para>The same snapshot always produces the same bytes. The file is not an update log: it holds nothing that
+    /// changed after this snapshot was published. A write that fails leaves a partial file in the stream; write to a
+    /// temporary file and move it into place when the call returns to replace a file atomically. To drop dead
+    /// documents and merge segments first, write <see cref="Compact"/>.</para>
+    /// </remarks>
+    public void WriteTo(Stream stream)
+    {
+        CheckWritable(stream);
+        SnapshotWriter.WriteAsync<SyncIo>(this, stream, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    /// <summary>Writes the snapshot to a stream asynchronously. See <see cref="WriteTo(Stream)"/>.</summary>
+    /// <param name="stream">A writable stream. It is not flushed or disposed.</param>
+    /// <param name="cancellationToken">Cancels the write, which then leaves a partial file in the stream.</param>
+    /// <returns>A task that completes when the whole file has been written to <paramref name="stream"/>.</returns>
+    /// <inheritdoc cref="WriteTo(Stream)" path="/exception"/>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public Task WriteToAsync(Stream stream, CancellationToken cancellationToken = default)
+    {
+        CheckWritable(stream);
+        return SnapshotWriter.WriteAsync<AsyncIo>(this, stream, cancellationToken).AsTask();
+    }
+
+    /// <summary>
+    /// Reads a snapshot that <see cref="WriteTo(Stream)"/> wrote.
+    /// </summary>
+    /// <param name="stream">A readable stream positioned at the start of the file. It is not disposed, and after the
+    /// call it is positioned right after the file.</param>
+    /// <returns>A snapshot that answers every query like the one that was written, and that
+    /// <see cref="IndexUpdater.FromSnapshot(IndexSnapshotProvider, IndexSnapshot)"/> can continue.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stream"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="stream"/> does not support reading.</exception>
+    /// <exception cref="InvalidDataException">The stream does not hold a snapshot of this format version, is cut
+    /// short, or is damaged: a checksum or a structural check failed. A file of another format version is rejected
+    /// with a message that says to rebuild the index and save it again; there is no conversion between versions.
+    /// Nothing is returned for a damaged file, and nothing it declares is allocated before the stream has delivered the
+    /// bytes (for a seekable stream, before they are known to be there).</exception>
+    /// <exception cref="PlatformNotSupportedException">The processor is big-endian, or the snapshot uses
+    /// <see cref="UnicodeMatching.Compose"/> or <see cref="UnicodeMatching.RemoveDiacritics"/> and the process runs in
+    /// globalization-invariant mode.</exception>
+    /// <remarks>
+    /// <para>Every length, offset and count is checked, and every posting list is decoded, so a snapshot that is
+    /// returned does not fail later on a structure the file got wrong. The checksums catch damage; they do not
+    /// authenticate the file, and a file written to pass the checks can still answer queries wrongly (the texts
+    /// the postings came from are not in it). Load only files that your application wrote.</para>
+    /// <para>The load reads the stream once, front to back, and takes time linear in the size of the file: it
+    /// allocates each array once at its final size, rebuilds the token lookup table and the id table of each segment,
+    /// and leaves the lazily built structures (<see cref="WordMatchMethod.Within"/> lookup, natural sort order) to the
+    /// first query that needs them. The memory the load holds at its peak is the snapshot plus a 256 KiB buffer; on a
+    /// stream that cannot report its length, an array larger than 1 MiB is grown while it is read and can briefly hold
+    /// twice its size.</para>
+    /// </remarks>
+    public static IndexSnapshot ReadFrom(Stream stream)
+    {
+        CheckReadable(stream);
+        return SnapshotReader.ReadAsync<SyncIo>(stream, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    /// <summary>Reads a snapshot asynchronously. See <see cref="ReadFrom(Stream)"/>.</summary>
+    /// <param name="stream">A readable stream positioned at the start of the file.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>A task that returns the snapshot.</returns>
+    /// <inheritdoc cref="ReadFrom(Stream)" path="/exception"/>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public static Task<IndexSnapshot> ReadFromAsync(Stream stream, CancellationToken cancellationToken = default)
+    {
+        CheckReadable(stream);
+        return SnapshotReader.ReadAsync<AsyncIo>(stream, cancellationToken).AsTask();
+    }
+
+    /// <summary>
+    /// Returns a snapshot with the same live documents in one segment and without dead documents.
+    /// </summary>
+    /// <returns>This snapshot when it already has one segment and no dead document; otherwise a new snapshot. Query
+    /// results and their order (<see cref="SearchSortMode.SnapshotOrder"/>) are the same.</returns>
+    /// <remarks>
+    /// The segments are merged as the <see cref="IndexUpdater"/> merges them in the background, which takes time
+    /// linear in the postings of the snapshot (about half a second for a million documents). A file written
+    /// from the result is smaller when the index has had many changes, and loads into one segment, whose queries do not
+    /// combine segments; <see cref="WriteTo(Stream)"/> of the snapshot itself is faster and keeps the layout.
+    /// </remarks>
+    public IndexSnapshot Compact()
+    {
+        if (Segments.Length == 0 || (Segments.Length == 1 && Dead[0] is null))
+            return this;
+
+        var merged = SegmentMerger.Merge(Segments, Dead);
+        return merged.DocumentCount == 0 ? EmptyFor(Tokenization) : new IndexSnapshot([merged], [null], Tokenization);
+    }
+
+    private static void CheckWritable(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanWrite)
+            throw new ArgumentException("The stream does not support writing.", nameof(stream));
+    }
+
+    private static void CheckReadable(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanRead)
+            throw new ArgumentException("The stream does not support reading.", nameof(stream));
+    }
+
     // A token counts while one of its documents is live.
     private int CountUniqueWords()
     {

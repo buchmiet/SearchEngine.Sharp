@@ -26,6 +26,15 @@ internal sealed class PackedTexts
 
     internal int Count => _starts.Length - 1;
 
+    // The two arrays, for the snapshot writer (SnapshotWriter); not to be changed.
+    internal char[] Chars => _chars;
+
+    internal int[] Starts => _starts;
+
+    // Wraps arrays that the caller has checked: starts has Count + 1 ascending entries from 0 to chars.Length
+    // (SnapshotReader).
+    internal static PackedTexts FromArrays(char[] chars, int[] starts) => new(chars, starts);
+
     internal ReadOnlySpan<char> this[int index]
         => _chars.AsSpan(_starts[index], _starts[index + 1] - _starts[index]);
 

@@ -4,6 +4,19 @@ All notable changes to SearchEngine.Sharp. The format follows [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- Snapshot files for fast restarts. `IndexSnapshot.WriteTo(Stream)` / `WriteToAsync` save a snapshot as it is (segments,
+  dead documents, tokenization) and `IndexSnapshot.ReadFrom(Stream)` / `ReadFromAsync` load it, so an application does
+  not rebuild the index from its source data on start. The file is versioned, little-endian and checksummed (CRC-32C per
+  section); a load checks every length, offset and count, decodes every posting list, and throws `InvalidDataException`
+  for a cut, damaged, foreign or other-version file (the message of the latter says to rebuild), without allocating what
+  a corrupt header declares. It is a point-in-time copy, not a transaction log. `IndexSnapshot.Compact()` merges a
+  snapshot into one segment without dead documents, for a smaller file.
+  `IndexUpdater.FromSnapshot(provider, snapshot)` and `AddSearchEngineFromSnapshot` / `AddKeyedSearchEngineFromSnapshot` (an `IndexSnapshot` or a factory) continue a loaded snapshot with all its dead documents. Format:
+  [docs/serialization.md](docs/serialization.md); costs: [Restart from a snapshot](docs/performance.md#restart-from-a-snapshot).
+  The profiling harness has a `snapshot` mode.
+
 ### Changed
 
 - Posting lists are compressed. Each token picks a form by its number of documents and their density: one document

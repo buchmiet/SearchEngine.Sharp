@@ -517,6 +517,66 @@ To set the first two in a project file:
 </PropertyGroup>
 ```
 
+## Restart from a snapshot
+
+An application that keeps its index between runs can write the snapshot to a file and load it on the next start
+([Saving and loading a snapshot](serialization.md)) instead of building the index from its source data. This section
+measures that against `RebuildFrom` over the same names; it does not include producing the names (scanning a
+directory, reading a database), which a rebuild also needs and a load does not.
+
+These numbers come from a 4-vCPU Intel Xeon VM at 2.1 GHz that other jobs shared, not from the machine of the sections
+above, and the processes were not pinned. Each action ran in its own process (`Profiling snapshot --action
+save|load|rebuild`), the loads and rebuilds interleaved five times, and the table shows medians. The file was in the
+operating system's file cache; a cold disk adds the time to read the file (the size below at the disk's throughput).
+Times are wall-clock, from a fresh process, so the first call of each code path includes its JIT compilation. The
+corpus is the profiling corpus (`--seed 2026`); `FileMask` runs have the three facets of every entry.
+
+| | `FileMask` + facets 10^5 | `FileMask` + facets 10^6 | `Default` 10^5 | `Default` 10^6 |
+|---|---:|---:|---:|---:|
+| File size | 10.7 MB (112 bytes per document) | 102.1 MB (107) | 6.4 MB (67) | 61.9 MB (65) |
+| Save (`WriteTo` to a file) | 15 ms | 128 ms | 10 ms | 76 ms |
+| Load (`ReadFrom` from a file) | 61 ms | 263 ms | 60 ms | 164 ms |
+| Full build (`RebuildFrom`) | 257 ms | 2,311 ms | 259 ms | 1,704 ms |
+| Load, then the first query (`*.pdf`) | 76 ms | 288 ms | 73 ms | 175 ms |
+| Build, then the same query | 274 ms | 2,335 ms | 271 ms | 1,715 ms |
+| Memory held after the load (managed heap) | 14.6 MB | 131.5 MB | 9.0 MB | 80.5 MB |
+| Peak process memory (RSS) after the load, above the empty process (24 MB) | 20 MB | 137 MB | 15 MB | 86 MB |
+| Peak process memory (RSS) of the rebuild, names held | 165 MB | 960 MB | 126 MB | 608 MB |
+
+At a million names a restart takes 0.26 s instead of 2.3 s with facets, and 0.16 s instead of 1.7 s without, which is
+9 and 10 times faster. At 10^5 names the load is 4 times faster, and about 40 ms of its 60 are start-up cost that does
+not grow with the index (the JIT compilation of the load path, in a fresh process). The time of a load is linear in
+the file: of the 263 ms at 10^6 names with facets, about 105 ms read the arrays (16 ms reading the file from the
+cache, 15 ms for the checksum, which runs at about 7 GB/s, and 53 ms copying into the newly allocated arrays), 20 ms
+check the posting lists, 80 ms build the token lookup table (the same table a build makes, over 659,000 tokens), and
+40 ms build and check the id table, which the updater needs anyway. `IndexUpdater.FromSnapshot` then takes 1.6 ms,
+because the loaded segments already have their id tables.
+
+The load allocates each array once at its final size and reads through one 256 KiB buffer, so the peak is the snapshot
+plus about 6 MB: 137 MB above the empty process against 131.5 MB of heap afterwards. The rebuild needs the names (395
+MB of the 960 MB at 10^6) and the dictionaries of the build, about 6 times the memory of the load. A stream that
+cannot tell its length makes an array larger than 1 MiB grow by doubling while it is read, which can briefly hold up
+to twice that array.
+
+The first queries cost what they cost after a build, because the structures derived from the file are built on first
+use ([Work deferred to the first query](#work-deferred-to-the-first-query)): at 10^6 names `FileMask` the first
+`report*` query (the text order of the tokens) takes 420 ms after a load and 393 ms after a build, and the first
+`Within` query (the bigram index) 381 ms and 350 ms. A restart that serves such queries at once pays them in both
+cases. A snapshot that has segments and dead documents is saved as it is. After 50,000 single changes to 10^6 names
+with facets (replacements and removals in batches of 100, merged in the background) the file took 113 MB and loaded in
+310 to 365 ms, against 263 ms for the index that was built in one piece. `Compact()` of that snapshot took 0.47 s, and
+its file took 106 MB and loaded in 247 ms. Saving runs at about 800 MB/s to the file cache (127 ms for 102 MB).
+
+Reproducing (replace `FILE` and `N`):
+
+```bash
+P="dotnet benchmarks/SearchEngine.Sharp.Profiling/bin/Release/net11.0/SearchEngine.Sharp.Profiling.dll"
+$P snapshot --action save --n 1000000 --preset FileMask --facets --file FILE
+$P snapshot --action load --file FILE
+$P snapshot --action rebuild --n 1000000 --preset FileMask --facets
+# After changes: --changes 50000 --compact
+```
+
 ## Index or plain scan
 
 Building an index pays off only when the same names are queried many times. The measurement below searches a
@@ -645,6 +705,9 @@ DOTNET_gcServer=1 dotnet run -c Release --project benchmarks/SearchEngine.WriteL
 
 # Publish policies
 taskset -c 5 dotnet run -c Release --project benchmarks/SearchEngine.Sharp.Benchmarks -- --ingestion-policy --ingestion-count 100000
+
+# Restart from a snapshot file (see the section on it for the actions)
+$P snapshot --action save --n 1000000 --preset FileMask --facets --file /tmp/index.snap
 ```
 
 On Windows and macOS drop `taskset`; the numbers then include scheduling noise from other cores.

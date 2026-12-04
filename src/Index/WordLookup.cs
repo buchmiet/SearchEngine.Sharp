@@ -40,13 +40,27 @@ internal sealed class WordLookup
         _mask = capacity - 1;
         for (int i = 0; i < wordLengths.Length; i++)
         {
-            int hash = Hash(WordAt(i));
+            var word = WordAt(i);
+            int hash = Hash(word);
             int slot = hash & _mask;
             while (_slots[slot] != 0)
+            {
+                // A probe passes another token only when the slot is taken; the text is compared only when the hashes
+                // are equal.
+                long entry = _slots[slot];
+                if ((int)(entry >> 32) == hash && !HasDuplicate && WordAt((int)entry - 1).SequenceEqual(word))
+                    HasDuplicate = true;
+
                 slot = (slot + 1) & _mask;
+            }
+
             _slots[slot] = Pack(hash, i);
         }
     }
+
+    // True when two tokens have the same text, which a segment never has; a lookup then finds only the first of them
+    // (read by the snapshot reader, which rejects such a file).
+    internal bool HasDuplicate { get; private set; }
 
     // The number of tokens.
     internal int Count => _wordLengths.Length;

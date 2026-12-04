@@ -24,6 +24,7 @@ into the output so several runs can share one log file. Run without arguments to
 | `unicode --dir DIR` | NFC/NFD and case-folding behaviour on the local file system. It writes its probe files into the new subdirectory `DIR/leith-unicode-probe`, refuses to run when that subdirectory already exists and is not empty, and deletes it when done; nothing else in `DIR` is touched. |
 | `study --engine flat\|trigram\|updater [--n N] [--threads T] [--seed S] [--label L]` | fast-changing-data study: build and query cost of the flat name buffer, the trigram index and `IndexUpdater` |
 | `concurrency [--n N] [--readers R] [--seconds S]` | readers during rebuilds, regex cache, ingestion cancellation, DI start-up |
+| `snapshot --action save\|load\|rebuild [--n N] [--file F] [--preset FileMask\|Default] [--facets] [--compact] [--reps R] [--label L]` | restart from a snapshot file against a full build, one action per process so each has its own peak RSS: `save` builds, then writes the file `R` times (size, save time); `load` reads it (load time, allocation, peak RSS, first queries, starting an updater on it); `rebuild` builds from the corpus and runs the same first queries |
 
 Peak RSS comes from `getrusage` on Linux and macOS and from the peak working set on Windows.
 

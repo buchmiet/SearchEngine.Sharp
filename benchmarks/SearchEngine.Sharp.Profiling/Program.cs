@@ -42,8 +42,11 @@ switch (mode)
     case "concurrency":
         Concurrency.Run(a);
         break;
+    case "snapshot":
+        SnapshotRestart.Run(a);
+        break;
     default:
-        Console.WriteLine("modes: gen-tree | find | decompose | querypaths | scale | memory | persistent | unicode | study | concurrency");
+        Console.WriteLine("modes: gen-tree | find | decompose | querypaths | scale | memory | persistent | unicode | study | concurrency | snapshot");
         Console.WriteLine("unicode --dir DIR creates DIR/" + UnicodeProbe.ProbeDirectoryName + ", refuses to run if it exists and is not empty, and deletes it afterwards.");
         Console.WriteLine("See benchmarks/SearchEngine.Sharp.Profiling/README.md for the options of every mode.");
         break;

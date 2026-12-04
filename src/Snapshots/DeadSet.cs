@@ -71,6 +71,25 @@ internal sealed class DeadSet
         return new DeadSet(chunks, count);
     }
 
+    // The set whose documents are the bits of words (one bit per local ordinal, as ChunkAt holds them), for a segment
+    // of segmentLength documents; count is the number of set bits. The caller has checked both against the words
+    // (SnapshotReader). A chunk without a set bit stays null.
+    internal static DeadSet FromWords(ReadOnlySpan<ulong> words, int segmentLength, int count)
+    {
+        var chunks = new ulong[]?[(segmentLength + ChunkBits - 1) / ChunkBits];
+        for (int c = 0; c < chunks.Length; c++)
+        {
+            var part = words.Slice(c * ChunkWords, Math.Min(ChunkWords, words.Length - c * ChunkWords));
+            if (!part.ContainsAnyExcept(0UL))
+                continue;
+
+            chunks[c] = new ulong[ChunkWords];
+            part.CopyTo(chunks[c]);
+        }
+
+        return new DeadSet(chunks, count);
+    }
+
     // The dead local ordinals, ascending (tests and diagnostics).
     internal List<int> ToList()
     {
